@@ -303,6 +303,8 @@
     "value_suffix": "Value suffix",
     "unit": "Unit",
     "unit_size": "Unit size",
+    "unit_inset": "Unit right inset (px)",
+    "unit_y": "Unit top offset (px)",
     "unit_color": "Unit colour",
     "int_digits": "Integer digits",
     "decimals": "Decimals",

@@ -27,7 +27,9 @@ widgets bound to variables that a microcontroller (MCU) reads and writes over UA
 - Prefer theme tokens (`primary`, `surface`, `text`, `muted`, `accent`, `success`, `danger`) over hex colours, so a
   theme change restyles everything.
 - `number` widgets: the box height is the digit height. Leave enough width for int_digits (+ decimals) digits plus
-  the unit; `validate` warns when it is too narrow.
+  the unit; `validate` warns when it is too narrow. Use `unit_size`, `unit_inset` (from the right edge), and `unit_y`
+  (from the top, in pixels) to align units without moving the digits. Keep each number box inside its card;
+  a containing rounded card can constrain the unit automatically. Check the longest number, not only its initial value.
 - Toggles look best as tiles (around 300x200) with an icon, label and sublabel. Use `search_icons` for icon names.
 - Navigation: put tab buttons in the header with `action: {"type": "page", "page": N}`. On the active tab use
   `style: "filled"` and no action.

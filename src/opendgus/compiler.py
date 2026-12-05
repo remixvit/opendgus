@@ -337,7 +337,7 @@ def _draw_initial_state(ctx: Context, c: Control, img: Image.Image) -> None:
     elif isinstance(w, B.Number):
         p = w.props(c)
         dec = var.decimals if p.decimals is None else p.decimals
-        uw, _ = w._unit_w(ctx, c, p)
+        uw = w._unit_w(ctx, c, p)
         bg = ctx.bg_color_at(c.x + (c.w - uw) // 2, c.y + c.h // 2)
         icon0, widths = ctx.digit_set(p.font, p.weight, c.h, p.color, bg)
         s = str(abs(v)).rjust(dec + 1, "0")
