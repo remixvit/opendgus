@@ -170,10 +170,26 @@ function Transcript() {
   const send = useAi((s) => s.send);
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-
-  useLayoutEffect(() => {
+  const previousUser = useRef<ChatItem | undefined>(undefined);
+  const followLatest = () => {
     const el = ref.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
+  };
+
+  useLayoutEffect(() => {
+    // A sent message starts following the conversation again, even from old history.
+    let latestUser: ChatItem | undefined;
+    for (let i = chat.items.length - 1; i >= 0; i--) {
+      if (chat.items[i].kind === "user") {
+        latestUser = chat.items[i];
+        break;
+      }
+    }
+    if (latestUser !== previousUser.current) {
+      previousUser.current = latestUser;
+      stick.current = true;
+    }
+    followLatest();
   }, [chat]);
 
   const last = chat.items[chat.items.length - 1];
@@ -202,7 +218,7 @@ function Transcript() {
           </button>
         </div>
       )}
-      {chat.items.map((it, i) => <Item key={it.key} item={it} live={chat.running && i === chat.items.length - 1} />)}
+      {chat.items.map((it, i) => <Item key={it.key} item={it} live={chat.running && i === chat.items.length - 1} onImageLoad={followLatest} />)}
       {chat.running && !streaming && last?.kind !== "tool" && (
         <div className="ai-working"><span className="dots"><i /><i /><i /></span> {t("ai.working")}</div>
       )}
@@ -210,7 +226,7 @@ function Transcript() {
   );
 }
 
-function Item({ item, live }: { item: ChatItem; live: boolean }) {
+function Item({ item, live, onImageLoad }: { item: ChatItem; live: boolean; onImageLoad: () => void }) {
   const { t } = useTranslation();
   switch (item.kind) {
     case "user":
@@ -244,11 +260,7 @@ function Item({ item, live }: { item: ChatItem; live: boolean }) {
     case "image":
       return (
         <figure className="ai-image">
-          <img src={item.src} alt={item.caption} onLoad={(e) => {
-            // keep the transcript pinned to the bottom once the render has its real height
-            const log = e.currentTarget.closest(".ai-log");
-            if (log && log.scrollHeight - log.scrollTop - log.clientHeight < e.currentTarget.height + 80) log.scrollTop = log.scrollHeight;
-          }} />
+          <img src={item.src} alt={item.caption} onLoad={onImageLoad} />
           {item.caption && <figcaption title={item.caption}>{item.caption}</figcaption>}
         </figure>
       );

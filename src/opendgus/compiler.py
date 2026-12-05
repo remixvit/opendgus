@@ -35,6 +35,11 @@ SLOT = 256 * 1024
 RESERVED_SLOTS = {0, 12, 13, 14, 22}          # 0# font, input method, touch, display, init values
 ICON_LIB_PLACEHOLDER = 0xEE
 DIGITS = "0123456789-."
+BOOT_PAGE = 0
+MISSING_BOOT_PAGE = (
+    "DWIN starts on page 0, but this project has no page 0, so the display will be blank after reset. "
+    "Make the intended home screen page 0 (or copy it to page 0) and update navigation links to match."
+)
 
 
 @dataclass
@@ -384,6 +389,8 @@ def compile_project(project: Project, folder: Optional[Path] = None, out_dir: Op
     if len(ids) != len(set(ids)):
         res.issues.append(Issue("error", "pages", "duplicate page ids"))
         return res
+    if BOOT_PAGE not in ids:
+        res.issues.append(Issue("warning", "pages", MISSING_BOOT_PAGE))
     ss = project.screensaver
     if ss.enabled and (ss.page not in ids or any(f not in ids for f in ss.frame_pages)):
         res.issues.append(Issue("warning", "screensaver", "its page was deleted; choose the image again"))

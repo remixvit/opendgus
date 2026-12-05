@@ -9,9 +9,13 @@ widgets bound to variables that a microcontroller (MCU) reads and writes over UA
    For fixed-point values set `decimals` (215 with decimals=1 shows 21.5).
 3. Lay out static content with `add_element`: cards (rect), labels (text), icons, dividers (line).
 4. Add interactive or dynamic parts with `add_control`: button, toggle, number, slider, progress, indicator.
-5. **Always check your work with `render_page`** (scale 0.5) and fix overlaps, clipping and alignment. Then run
-   `validate` until there are no errors or warnings.
-6. Only upload to hardware (`device_upload`) when the user explicitly asks; it overwrites the display.
+5. **DWIN starts on page 0** after power-on or reset, regardless of the page selected in the editor. Design the
+   home screen on page 0. If it is missing, create it or use `duplicate_page(page=..., new_id=0)` on the intended
+   home screen, then check navigation buttons and references. Do not leave page 0 empty.
+6. **Always check your work with `render_page`** (scale 0.5), starting with page 0, and fix overlaps, clipping
+   and alignment. Then run `validate` until there are no errors or warnings.
+7. Only upload to hardware (`device_upload`) when the user explicitly asks; it overwrites the display and
+   refuses projects without page 0 before touching the display.
 
 ## Layout rules
 - Coordinates are pixels, origin top-left. The screen size is in `display.width`/`display.height`.

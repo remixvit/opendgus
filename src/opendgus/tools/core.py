@@ -16,7 +16,7 @@ from typing import Any, Literal, Optional
 from pydantic import TypeAdapter
 
 from .. import widgets as W
-from ..compiler import compile_project
+from ..compiler import BOOT_PAGE, MISSING_BOOT_PAGE, compile_project
 from ..formats import spec as S
 from ..formats import specs as _specs  # noqa: F401
 from ..model import Background, Control, Display, Element, Page, Project, Standby, Theme, Variable
@@ -316,7 +316,8 @@ def delete_variable(name: str) -> dict:
 
 def add_page(name: str = "", id: Optional[int] = None, background: str = "background",
              background_gradient: Optional[list[str]] = None) -> dict:
-    """Add a page. id defaults to the next free number. background is a colour or theme token."""
+    """Add a page. id defaults to the next free number. DWIN starts on page 0; put the home screen there.
+    background is a colour or theme token."""
     with SESSION.lock:
         p = SESSION.load()
         pid = id if id is not None else max((pg.id for pg in p.pages), default=-1) + 1
@@ -536,7 +537,7 @@ def render_page(page: int = 0, scale: float = 0.5, outlines: bool = False) -> To
 
 
 def validate() -> dict:
-    """Compile in memory and report errors/warnings (off-screen controls, missing variables, overlaps, flash)."""
+    """Compile in memory and report errors/warnings (including missing boot page 0). Fix warnings before shipping."""
     p = SESSION.load()
     r = compile_project(p, SESSION.require(), write=False)
     return {"ok": r.ok, "issues": [str(i) for i in r.issues], "pages": sorted(r.pages), "icons": r.icon_count,
@@ -848,6 +849,8 @@ def device_upload(port: str, confirm: bool = False, baud: int = 115200) -> dict:
     UPLOAD_PROGRESS = {"phase": "build", "elapsed": 0.0, "done": 0, "total": 0, "file": None}
     try:
         p = SESSION.load()
+        if not any(page.id == BOOT_PAGE for page in p.pages):
+            raise ToolError(MISSING_BOOT_PAGE)
         r = compile_project(p, SESSION.require())
         if not r.ok:
             raise ToolError(f"build failed: {[str(i) for i in r.issues]}")

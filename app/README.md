@@ -36,7 +36,7 @@ npm run dist                     # sidecar + renderer + electron-builder for thi
 * `packaging/opendgus-backend.spec` builds one folder with three console programs sharing one `_internal/` bundle:
   `opendgus-server` (editor backend), `opendgus-mcp` (MCP server for external AI apps) and `opendgus-load` (flasher).
   electron-builder copies it to `resources/backend`.
-* Output in `app/release/`: Windows `OpenDGUS-Setup-<ver>-x64.exe` (NSIS) and `OpenDGUS-<ver>-portable-x64.exe`,
+* Output in `app/release/`: Windows `OpenDGUS_Ru-Setup-<ver>-x64.exe` (NSIS) and `OpenDGUS_Ru-<ver>-portable-x64.exe`,
   macOS `.dmg`, Linux `.AppImage`. Builds are unsigned.
 * Icons: `packaging/icons/make_icons.py` renders `icon.png`/`icon.ico` from the brand mark.
 * `.github/workflows/release.yml` builds all three platforms on a `v*` tag and attaches the installers to a GitHub

@@ -27,7 +27,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    document.title = project ? `${project.name} — OpenDGUS` : "OpenDGUS";
+    document.title = project ? `${project.name} — OpenDGUS_Ru` : "OpenDGUS_Ru";
   }, [project?.name]);
 
   if (booting)

@@ -144,7 +144,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 600,
     backgroundColor: "#0b0f17",
-    title: "OpenDGUS",
+    title: "OpenDGUS_Ru",
     show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
