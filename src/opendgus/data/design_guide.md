@@ -52,7 +52,7 @@ when I press a button"), do both halves:
    react to is a variable on a touch control (toggle, button with a set/step action, slider); every value the board
    shows is a variable on a number/progress/indicator/needle.
 2. `generate_controller_project(board=..., code={...})` with the board id from `list_controller_boards` (nano, uno,
-   mega, pico, pico2, pico2w, esp32: Arduino C++; mp_pico, mp_pico2w, mp_esp32: MicroPython; rpi, pc: Python).
+   mega, pico, pico2, pico2w, esp32, esp32c3_super_mini, esp32s3_zero: Arduino C++; mp_pico, mp_pico2w, mp_esp32: MicroPython; rpi, pc: Python).
    Pick MicroPython only when the user says so; "Pico" alone means Arduino C++ for the Pico.
    `code` fills USER CODE regions: `globals`, `setup`, `loop`, and one region per touch variable named after its
    constant (`VP_RELAY`) whose code runs when the display sends a new `value`. In C++ use `dgus.write(VP_X, v)`,

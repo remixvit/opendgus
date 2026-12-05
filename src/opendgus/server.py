@@ -92,6 +92,39 @@ def create_app(token: str = TOKEN) -> FastAPI:
             msg = e.args[0] if isinstance(e, KeyError) and e.args else str(e)
             return JSONResponse({"ok": False, "error": str(msg)}, status_code=400)
 
+    @app.get("/api/esp/pair")
+    def paired_esp_addresses():
+        from .device.esp_network import list_paired_hosts
+        return {"hosts": list_paired_hosts()}
+
+    @app.post("/api/esp/pair")
+    def pair_esp(body: dict = Body(...)):
+        # Local editor only. Never registered as an AI/MCP tool or returned in diagnostics.
+        from .device.esp_network import save_pairing
+        host, key = body.get("host"), body.get("key")
+        if not isinstance(host, str) or not isinstance(key, str):
+            return JSONResponse({"error": "Enter an ESP address and pairing key."}, status_code=400)
+        try:
+            save_pairing(host.strip(), key.strip())
+        except ValueError:
+            return JSONResponse({"error": "Enter a private IPv4 address and a 64-digit hex pairing key."}, status_code=400)
+        except OSError:
+            return JSONResponse({"error": "Could not save local ESP pairing."}, status_code=500)
+        return {"ok": True}
+
+    @app.post("/api/esp/usb-setup")
+    def usb_setup_esp(body: dict = Body(...)):
+        from .device.esp_provision import configure
+        from .device.esp_network import EspNetworkError
+        port, ssid, password = (body.get(k) for k in ("port", "ssid", "password"))
+        if not all(isinstance(v, str) for v in (port, ssid, password)):
+            return JSONResponse({"error": "Select the USB port and enter your Wi-Fi settings."}, status_code=400)
+        try:
+            p = T.SESSION.load()
+            return configure(port, ssid, password, p.display.flash_mb, p.display.baud)
+        except (T.ToolError, ValueError, EspNetworkError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
     @app.get("/api/device/progress")
     async def device_progress():
         # async: answered on the event loop while device_upload runs in the thread pool

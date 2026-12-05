@@ -22,6 +22,7 @@ export interface Bridge {
   }>;
   openFolder(opts?: { title?: string; create?: boolean }): Promise<string | null>;
   openImage(title?: string): Promise<string | null>;
+  openFirmware?(folder: string): Promise<string | null>;
   importAsset(folder: string, file: string): Promise<string>;
   recentList(): Promise<{ folder: string; name: string; opened: string }[]>;
   recentAdd(folder: string, name: string): Promise<void>;
@@ -141,6 +142,20 @@ export class Api {
   /** Progress of a running device_upload (poll while the tool call is pending). */
   uploadProgress() {
     return this.req<UploadProgress>("/api/device/progress");
+  }
+
+  pairedEspAddresses() {
+    return this.req<{ hosts: string[] }>("/api/esp/pair");
+  }
+
+  setupEsp<T>(port: string, ssid: string, password: string) {
+    return this.req<{ host: string; info: T }>("/api/esp/usb-setup", {
+      method: "POST", body: JSON.stringify({ port, ssid, password }),
+    });
+  }
+
+  pairEsp(host: string, key: string) {
+    return this.req<{ ok: true }>("/api/esp/pair", { method: "POST", body: JSON.stringify({ host, key }) });
   }
 
   getProject() {

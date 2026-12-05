@@ -13,7 +13,7 @@ interface BoardInfo { id: string; title: string; language: "arduino" | "micropyt
 interface SampleInfo { id: string; title: string; description: string; wifi: boolean }
 interface GenResult { folder: string; board: string; main: string; files: string[]; changed: string[]; regions: string[]; warnings: string[] }
 interface FileResult { path: string; content: string; regions: string[]; files: string[] }
-interface BuildOut { ok: boolean; errors?: string[]; output?: string; size?: string[]; note?: string; uploaded?: boolean }
+interface BuildOut { ok: boolean; image?: string; errors?: string[]; output?: string; size?: string[]; note?: string; uploaded?: boolean }
 interface Toolchain { arduino_cli: string | null; arduino_cli_version: string | null; install_arduino_cli: string }
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -81,6 +81,7 @@ function CodeTab() {
   const info = allBoards.find((b) => b.id === board);
   const savedProfile = (project.board_profiles ?? []).find((p) => p.id === board);
   const dirtyBoard = !!draft && !!savedProfile && JSON.stringify(draft) !== JSON.stringify(savedProfile);
+  const wifiCapable = ["esp32c3_super_mini", "esp32s3_zero"].includes(board);
 
   useEffect(() => { setDraft((project.board_profiles ?? []).find((p) => p.id === board) ?? null); }, [board]);
   const cloneBoard = () => {
@@ -112,6 +113,10 @@ function CodeTab() {
     try {
       setFile(await api.tool<FileResult>("read_controller_file", { board, path }));
     } catch {
+      if (!path && wifiCapable) {
+        try { setFile(await api.tool<FileResult>("read_controller_file", { board, path: "wifi/src/controller.cpp" })); return; }
+        catch { /* No ESP Wi-Fi project yet. */ }
+      }
       setFile(null);
     }
   };
@@ -126,9 +131,20 @@ function CodeTab() {
       await loadFile();
     } catch (e) { setErr(errText(e)); } finally { setBusy(null); }
   };
+  const generateWifi = async () => {
+    setBusy("gen"); setErr(null); setOut(null);
+    try {
+      await st().flushSave();
+      const result = await api.tool<{ main: string }>("generate_esp_bridge_project", { board });
+      await loadFile(result.main);
+    } catch (e) { setErr(errText(e)); } finally { setBusy(null); }
+  };
   const build = async () => {
     setBusy("build"); setErr(null); setOut(null);
-    try { setOut(await api.tool<BuildOut>("compile_controller", { board })); } catch (e) { setErr(errText(e)); } finally { setBusy(null); }
+    try {
+      const tool = file?.path.startsWith("wifi/") ? "compile_esp_bridge_project" : "compile_controller";
+      setOut(await api.tool<BuildOut>(tool, { board }));
+    } catch (e) { setErr(errText(e)); } finally { setBusy(null); }
   };
   const flash = async () => {
     if (!port) return;
@@ -136,7 +152,8 @@ function CodeTab() {
     try { setOut(await api.tool<BuildOut>("flash_controller", { board, port, confirm: true })); } catch (e) { setErr(errText(e)); } finally { setBusy(null); }
   };
   const folder = file ? `${useStore.getState().folder}/controller/${board}` : null;
-  const needsCli = info?.language === "arduino" && tc !== null && !tc.arduino_cli;
+  const wifiProject = !!file?.path.startsWith("wifi/");
+  const needsCli = !wifiProject && info?.language === "arduino" && tc !== null && !tc.arduino_cli;
 
   return (
     <div className="ctl">
@@ -150,6 +167,9 @@ function CodeTab() {
         <button className="btn primary" disabled={!board || busy !== null || dirtyBoard} onClick={() => void generate()}>
           <Icon name="refresh" size={14} /> {file ? t("controller.regenerate") : t("controller.generate")}
         </button>
+        {wifiCapable && <button className="btn" disabled={busy !== null} onClick={() => void generateWifi()}>
+          <Icon name="chip" size={14} /> {t("controller.wifiFirmware")}
+        </button>}
         {folder && <button className="btn" onClick={() => void bridge.openPath(folder)}><Icon name="folder" size={14} /> {t("controller.openFolder")}</button>}
       </div>
 
@@ -218,7 +238,7 @@ function CodeTab() {
           <button className="btn" disabled={busy !== null || needsCli} onClick={() => void build()}>
             <Icon name="build" size={14} /> {info?.language === "arduino" ? t("controller.compile") : t("controller.check")}
           </button>
-          {info?.language !== "python" && (
+          {!wifiProject && info?.language !== "python" && (
             <>
               <select value={port} onChange={(e) => setPort(e.target.value)}>
                 <option value="">{t("controller.port")}</option>
@@ -239,6 +259,7 @@ function CodeTab() {
         <div className={`alert ${out.ok ? "ok" : "error"} small`}>
           <b>{out.ok ? (out.uploaded ? t("controller.uploaded") : t("controller.compiled")) : t("controller.failed")}</b>
           {out.size?.map((s) => <span key={s}>{s}</span>)}
+          {out.image && <code>{out.image}</code>}
           {out.note && <span>{out.note}</span>}
           {!out.ok && (out.errors?.length ? out.errors : [out.output ?? ""]).map((e, i) => <span key={i} className="mono">{e}</span>)}
         </div>

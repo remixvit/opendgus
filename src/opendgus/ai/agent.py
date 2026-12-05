@@ -33,6 +33,7 @@ Emit = Callable[[dict], None]
 # with the editor's Upload button).
 EXCLUDED = {"create_project", "open_project", "device_upload", "device_write_variable", "list_serial_ports",
             "device_info", "device_read_variable", "device_set_standby",
+            "esp_upload_display", "esp_ota_update",
             "flash_controller", "create_controller_sample"}
 MAX_TOOL_ROUNDS = 40
 

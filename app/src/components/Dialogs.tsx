@@ -6,6 +6,7 @@ import { findItem } from "../lib/project";
 import { useStore } from "../store";
 import { Icon } from "./Icons";
 import { Modal } from "./Modal";
+import { NetworkDeviceDialog } from "./NetworkDeviceDialog";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -183,6 +184,12 @@ function UploadBar({ p }: { p: UploadProgress | null }) {
 const COMPARE_DISPLAY_FILES_KEY = "device.compareFiles";
 
 export function DeviceDialog({ onClose }: { onClose: () => void }) {
+  const [network, setNetwork] = useState(false);
+  return network ? <NetworkDeviceDialog onClose={onClose} onSerial={() => setNetwork(false)} />
+    : <SerialDeviceDialog onClose={onClose} onNetwork={() => setNetwork(true)} />;
+}
+
+function SerialDeviceDialog({ onClose, onNetwork }: { onClose: () => void; onNetwork: () => void }) {
   const { t } = useTranslation();
   const api = useStore((s) => s.api)!;
   const baudDefault = useStore((s) => s.project?.display.baud ?? 115200);
@@ -254,6 +261,10 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
     <Modal title={t("device.title")} onClose={() => !busy && onClose()} width={600}
       footer={<button className="btn" onClick={onClose} disabled={!!busy}>{t("common.close")}</button>}>
       <div className="form-col">
+        <div className="seg">
+          <button className="on">USB / UART</button>
+          <button disabled={!!busy} onClick={onNetwork}>Wi-Fi ESP32</button>
+        </div>
         <div className="field">
           <span>{t("device.port")}</span>
           <div className="row gap">

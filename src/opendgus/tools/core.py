@@ -714,7 +714,8 @@ def read_controller_file(path: str = "", board: str = "") -> dict:
         raise ToolError(f"no file {rel!r} in {root} (call generate_controller_project first)")
     text = f.read_text(encoding="utf-8")
     return {"path": rel, "content": text, "regions": sorted(G.regions(text)),
-            "files": sorted(x.relative_to(root).as_posix() for x in root.rglob("*") if x.is_file())}
+            "files": sorted(x.relative_to(root).as_posix() for x in root.rglob("*")
+                            if ".pio" not in x.relative_to(root).parts and x.is_file())}
 
 
 def write_controller_file(path: str, content: str, board: str = "") -> dict:
@@ -739,6 +740,27 @@ def compile_controller(board: str = "") -> dict:
         return TC.compile_project(SESSION.require(), bid, mqtt=p.controller.mqtt)
     except (RuntimeError, FileNotFoundError) as e:
         raise ToolError(str(e))
+
+
+def generate_esp_bridge_project(board: Literal["esp32c3_super_mini", "esp32s3_zero"]) -> dict:
+    """Generate a PlatformIO controller project that retains Wi-Fi DWIN upload and ESP OTA.
+    Use read_controller_file and write_controller_file with the same board and 'wifi/src/controller.cpp'
+    to edit the user logic. Its dwinUserLoop receives the UART only when the uploader is idle.
+    Regenerating refreshes the VP address map and retains the controller.cpp user code."""
+    from ..codegen import esp_bridge
+    with SESSION.lock:
+        return esp_bridge.generate(SESSION.require(), SESSION.load(), board)
+
+
+def compile_esp_bridge_project(board: Literal["esp32c3_super_mini", "esp32s3_zero"]) -> dict:
+    """Build the controller including the Wi-Fi bridge and return a project-relative OTA .bin.
+    Do not flash hardware without separate explicit user approval."""
+    from ..codegen import esp_bridge
+    import subprocess
+    try:
+        return esp_bridge.compile_bridge(SESSION.require(), board)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ToolError("Could not complete the local PlatformIO build.") from e
 
 
 def controller_toolchain() -> dict:
@@ -923,6 +945,84 @@ def device_set_standby(port: str, enabled: bool = True, level: Optional[int] = N
         d.port.close()
 
 
+def esp_network_info(host: str) -> dict:
+    """Read capabilities from an already paired ESP at its explicit private IPv4 address (no scanning)."""
+    from ..device.esp_network import EspBridge, EspNetworkError
+    try:
+        with EspBridge(host) as bridge:
+            return bridge.info()
+    except EspNetworkError as e:
+        raise ToolError(str(e)) from e
+
+
+def _esp_progress(operation) -> dict:
+    import time
+    from ..device.esp_network import EspNetworkError
+    t0 = time.monotonic()
+    global UPLOAD_PROGRESS
+    UPLOAD_PROGRESS = {"phase": "build", "elapsed": 0.0, "done": 0, "total": 0, "file": None}
+
+    def status(phase: str, **kw) -> None:
+        global UPLOAD_PROGRESS
+        UPLOAD_PROGRESS = {**UPLOAD_PROGRESS, "phase": phase, "elapsed": round(time.monotonic() - t0, 1), **kw}
+
+    try:
+        result = operation(status)
+    except (EspNetworkError, OSError, ToolError) as e:
+        message = str(e) if not isinstance(e, OSError) else "Could not open or read the local firmware files."
+        status("error", error=message)
+        raise ToolError(message) from e
+    status("done")
+    return result
+
+
+def esp_upload_display(host: str, confirm: bool = False) -> dict:
+    """Build and stream the current project to the paired ESP's attached DWIN display over LAN.
+    Requires explicit user approval to write to this physical display; then pass confirm=True.
+    Does not write T5LCFG.CFG, compare files, or replace the ESP application."""
+    from ..device import esp_network as net
+    if confirm is not True:
+        raise ToolError("esp_upload_display overwrites the display; ask the user, then confirm=True")
+
+    def run(status) -> dict:
+        p = SESSION.load()
+        if not any(page.id == BOOT_PAGE for page in p.pages):
+            raise ToolError(MISSING_BOOT_PAGE)
+        if p.display.uart_crc:
+            raise ToolError("ESP network upload does not support DWIN UART CRC mode yet.")
+        compiling = compile_project(p, SESSION.require())
+        if not compiling.ok:
+            raise ToolError(f"build failed: {[str(i) for i in compiling.issues]}")
+        plan = net.display_plan(compiling.out_dir, compiling.files, p.display.flash_mb)
+        net.upload_display(host, plan, p.display.flash_mb, status)
+        return {"uploaded": [f"{f.name} -> slot {f.slot} ({f.size} bytes)" for f in plan],
+                "skipped": [], "note": "T5LCFG.CFG is not uploaded over the ESP bridge."}
+
+    return _esp_progress(run)
+
+
+def esp_ota_update(host: str, board: Literal["esp32s3", "esp32c3"], image: str, confirm: bool = False) -> dict:
+    """Replace the paired ESP application over LAN using a compiled compatible .bin inside the current project.
+    'image' is a project-relative path, e.g. controller/build/firmware.bin, not a merged or bootloader image.
+    Requires explicit user approval to update that physical ESP; then pass confirm=True.
+    Use bridge-compatible firmware to retain the ESP networking and update features."""
+    from ..device import esp_network as net
+    if confirm is not True:
+        raise ToolError("esp_ota_update replaces the ESP firmware; ask the user, then confirm=True")
+
+    def run(status) -> dict:
+        root = SESSION.require().resolve()
+        relative = Path(image)
+        path = (root / relative).resolve()
+        if relative.anchor or root not in path.parents or path.suffix.lower() != ".bin" or not path.is_file():
+            raise ToolError("Choose a compiled ESP application .bin inside the current project.")
+        net.upload_ota(host, board, path, status)
+        return {"reboot_requested": True, "image": relative.as_posix(),
+                "note": "ESP accepted the OTA image and requested reboot. Reconnect to check the new application."}
+
+    return _esp_progress(run)
+
+
 def device_read_variable(port: str, name: str, baud: int = 115200) -> dict:
     """Read a project variable's current value from the connected display."""
     p = SESSION.load()
@@ -955,12 +1055,13 @@ TOOLS = [list_display_profiles, decode_display_part_number, list_widgets, get_wi
          emulator_start, emulator_tap, emulator_set_variable, emulator_wait, emulator_set_page, emulator_state,
          list_serial_ports, device_info, device_upload, device_read_variable, device_write_variable,
          device_set_standby, list_controller_boards, list_controller_samples, generate_controller_project,
-         read_controller_file, write_controller_file, compile_controller, controller_toolchain, flash_controller,
-         create_controller_sample]
+         read_controller_file, write_controller_file, compile_controller, generate_esp_bridge_project,
+         compile_esp_bridge_project, controller_toolchain, flash_controller,
+         create_controller_sample, esp_network_info, esp_upload_display, esp_ota_update]
 
 READ_ONLY = {"list_display_profiles", "decode_display_part_number", "list_widgets", "get_widget_schema",
              "list_dgus_controls", "search_icons", "list_templates", "list_presets", "get_project", "render_page", "validate",
              "list_serial_ports", "device_info", "device_read_variable", "emulator_state",
-             "list_controller_boards", "list_controller_samples", "read_controller_file", "controller_toolchain"}
+             "list_controller_boards", "list_controller_samples", "read_controller_file", "controller_toolchain", "esp_network_info"}
 DESTRUCTIVE = {"delete_page", "delete_item", "delete_variable", "apply_template", "device_upload",
-               "flash_controller"}
+               "flash_controller", "esp_upload_display", "esp_ota_update"}

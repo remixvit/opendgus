@@ -48,7 +48,7 @@ def compile_python(folder: Path) -> None:
         py_compile.compile(str(f), doraise=True)
 
 
-@pytest.mark.parametrize("board,mqtt", [("nano", False), ("pico2", False), ("esp32", True), ("pico2w", True)])
+@pytest.mark.parametrize("board,mqtt", [("nano", False), ("pico2", False), ("esp32", True), ("pico2w", True), ("esp32c3_super_mini", False), ("esp32s3_zero", False)])
 def test_arduino_boards_compile(tmp_path, board, mqtt):
     p = home_control.build(1024, 600)
     out = G.write(tmp_path, p, board, mqtt=mqtt)

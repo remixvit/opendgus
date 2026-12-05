@@ -79,6 +79,16 @@ BOARDS: dict[str, Board] = {b.id: b for b in [
           port_expr="Serial2", serial_setup="Serial2.begin(DGUS_BAUD, SERIAL_8N1, 16, 17);   // RX, TX", wifi=True,
           led="2", pwm="25", adc="34", wiring=[("TX", "GPIO16 (RX2)"), ("RX", "GPIO17 (TX2)"), _DISPLAY_POWER],
           notes=["3.3 V logic: connects directly to 3.3 V TTL displays.", _LEVEL]),
+    Board("esp32c3_super_mini", "ESP32-C3 Super Mini", "arduino", fqbn="esp32:esp32:esp32c3",
+          core=ESP32_CORE, core_url=ESP32_URL, port_expr="Serial1",
+          serial_setup="Serial1.begin(DGUS_BAUD, SERIAL_8N1, 4, 5);   // RX, TX", wifi=True,
+          led="8", pwm="6", adc="0", wiring=[("TX", "GPIO4 (RX1)"), ("RX", "GPIO5 (TX1)"), _DISPLAY_POWER],
+          notes=["GPIO assignments are a starting point; adjust the board profile to match your wiring.", _LEVEL]),
+    Board("esp32s3_zero", "Waveshare ESP32-S3 Zero", "arduino", fqbn="esp32:esp32:esp32s3:FlashSize=4M",
+          core=ESP32_CORE, core_url=ESP32_URL, port_expr="Serial1",
+          serial_setup="Serial1.begin(DGUS_BAUD, SERIAL_8N1, 2, 1);   // RX, TX", wifi=True,
+          led="21", pwm="5", adc="4", wiring=[("TX", "GPIO2 (RX1)"), ("RX", "GPIO1 (TX1)"), _DISPLAY_POWER],
+          notes=["UART verified with GPIO2 as RX and GPIO1 as TX on the S3 Zero bench.", _LEVEL]),
     Board("mp_pico", "Raspberry Pi Pico / Pico 2 (MicroPython)", "micropython", port_expr="uart",
           serial_decl="from machine import ADC, PWM, Pin, UART",
           serial_setup="uart = UART(0, DGUS_BAUD, tx=Pin(0), rx=Pin(1))", led='Pin("LED", Pin.OUT)',
@@ -142,6 +152,10 @@ def find(text: str) -> Optional[Board]:
         if mp:
             return BOARDS["mp_pico2w" if w else "mp_pico"]
         return BOARDS["pico2w" if w else "pico2" if two else "pico"]
+    if not mp and ("esp32 s3" in t or "esp32s3" in t):
+        return BOARDS["esp32s3_zero"]
+    if not mp and ("esp32 c3" in t or "esp32c3" in t):
+        return BOARDS["esp32c3_super_mini"]
     if "esp32" in t:
         return BOARDS["mp_esp32" if mp else "esp32"]
     for k in ("nano", "uno", "mega"):

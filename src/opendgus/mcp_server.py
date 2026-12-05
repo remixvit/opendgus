@@ -30,7 +30,12 @@ Create variables first, then add elements (static art) and controls (widgets bou
 DWIN starts on page 0 after reset. Put the intended home screen on page 0; verify it before calling a design done.
 Do not confuse the page selected in the editor with the page displayed after power-on.
 ALWAYS check your work with render_page and validate. Read the resource opendgus://guide for layout rules.
-Never call device_upload unless the user explicitly asked to write to the physical display.
+Never call device_upload or esp_upload_display unless the user explicitly asked to write to the physical display.
+For a paired ESP bridge, use esp_network_info with the owner-supplied private IPv4 address; never scan.
+esp_upload_display flashes only the connected DWIN. esp_ota_update replaces only the ESP application.
+Check chip and capabilities with esp_network_info before either write. Call esp_ota_update only for an explicitly
+approved device and firmware image; ensure it's compatible bridge firmware if the user wants to keep networking.
+Pairing keys stay in desktop settings; never ask for a key in chat or include it in a tool call.
 For board code (Arduino, Pico, ESP32, Raspberry Pi): generate_controller_project, then compile_controller until OK;
 see the guide section "Controller projects". flash_controller only when the user asked."""
 
