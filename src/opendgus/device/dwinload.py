@@ -273,6 +273,26 @@ class Dgus:
                 out += words_to_bytes(self.read_words(RAM_VP + i, min(0x78, n - i)))
         return out
 
+    def flash_matches(self, slot: int, data: bytes) -> bool:
+        """Check the bytes we would program, including the final block padding.
+
+        Read one 16 KiB chunk at a time to stop quickly when an asset has changed.
+        Move explicitly between 256 KiB slots for assets spanning several slots.
+        Seed the first scratch word with the opposite value before each read so an
+        unsupported read that silently leaves VP RAM untouched cannot match.
+        """
+        if slot < 16 or not data:
+            return False
+        padded = data.ljust(math.ceil(len(data) / BLOCK_SIZE) * BLOCK_SIZE, b"\xFF")
+        step = 16 * 1024
+        for start in range(0, len(padded), step):
+            slot_delta, offset = divmod(start, SLOT_SIZE)
+            expected = padded[start:start + step]
+            self.write_words(RAM_VP, [int.from_bytes(expected[:2], "big") ^ 0xFFFF])
+            if self.flash_read(slot + slot_delta, offset, len(expected)) != expected:
+                return False
+        return True
+
     def upload_slot(self, data: bytes, slot: int, delay_ms: int = 6000, log=print, progress=None) -> None:
         """progress(n): called with the bytes of this file staged so far (padded to whole 32 KB blocks)."""
         nblocks = math.ceil(len(data) / BLOCK_SIZE)

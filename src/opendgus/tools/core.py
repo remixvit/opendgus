@@ -829,12 +829,13 @@ def device_info(port: str, baud: int = 115200) -> dict:
 
 
 # Progress of the running device_upload, polled by the editor (GET /api/device/progress).
-# phase: idle | build | pause | write | reset | done | error; done/total in bytes (whole 32 KB blocks).
+# phase: idle | build | check | pause | write | reset | done | error; done/total in bytes (whole 32 KB blocks).
 UPLOAD_PROGRESS: dict = {"phase": "idle"}
 
 
 def device_upload(port: str, confirm: bool = False, baud: int = 115200) -> dict:
     """Build and upload the project to a display over UART (DWIN AllTool timing), then reset it.
+    Assets confirmed byte-identical on the connected display are not rewritten.
     This overwrites the display's flash: only call with confirm=True after the user agreed."""
     if not confirm:
         raise ToolError("device_upload overwrites the display; ask the user, then call again with confirm=True")
@@ -857,14 +858,30 @@ def device_upload(port: str, confirm: bool = False, baud: int = 115200) -> dict:
         dl, d = _dev(port, baud)
         order = sorted((f for f in r.files.items() if f[1]["slot"] is not None), key=lambda kv: -kv[1]["slot"])
         blobs = [(name, f, (r.out_dir / name).read_bytes()) for name, f in order]
-        total = sum(-(-len(data) // dl.BLOCK_SIZE) * dl.BLOCK_SIZE for *_, data in blobs)
-        log = []
+        log, skipped = [], []
         try:
-            status("pause", total=total)
+            to_write = []
+            can_read = True
+            for name, f, data in blobs:
+                # Verify assets against this screen, not against a prior upload to a possibly reused COM port.
+                # Do all reads before pausing the GUI so there are no long checks between flash writes.
+                if can_read and f["slot"] >= 16 and name.lower().endswith((".icl", ".hzk", ".dzk", ".gtf")):
+                    status("check", file=name)
+                    try:
+                        if d.flash_matches(f["slot"], data):
+                            skipped.append(name)
+                            continue
+                    except dl.DgusError:
+                        # Firmware may not support UART read-back. Fall back to the normal write path.
+                        can_read = False
+                        d.port.reset_input_buffer()
+                to_write.append((name, f, data))
+            total = sum(-(-len(data) // dl.BLOCK_SIZE) * dl.BLOCK_SIZE for *_, data in to_write)
+            status("pause", total=total, file=None)
             d.write_words(0x00FC, [0x55AA, 0x5AA5])
             time.sleep(2.0)
             base = 0
-            for name, f, data in blobs:
+            for name, f, data in to_write:
                 status("write", file=name, done=base)
                 d.upload_slot(data, f["slot"], 6000, log=lambda *_: None,
                               progress=lambda n, base=base, name=name: status("write", file=name, done=base + n))
@@ -886,7 +903,7 @@ def device_upload(port: str, confirm: bool = False, baud: int = 115200) -> dict:
         status("error", error=str(e))
         raise
     status("done")
-    return {"uploaded": log, "note": "T5LCFG.CFG (incl. auto-dim) is only stored from an SD card; over UART the "
+    return {"uploaded": log, "skipped": skipped, "note": "T5LCFG.CFG (incl. auto-dim) is only stored from an SD card; over UART the "
                                      "controller should call setStandby() at boot"}
 
 

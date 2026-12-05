@@ -191,7 +191,7 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState<null | "test" | "upload">(null);
   const [err, setErr] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const [result, setResult] = useState<{ uploaded: string[]; note?: string } | null>(null);
+  const [result, setResult] = useState<{ uploaded: string[]; skipped?: string[]; note?: string } | null>(null);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
 
   const port = preferredPort(preferred, ports);
@@ -297,6 +297,7 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
           <div className="alert ok">
             <div><Icon name="check" /> {t("device.uploaded")}</div>
             <ul className="mono small">{result.uploaded.map((l) => <li key={l}>{l}</li>)}</ul>
+            {!!result.skipped?.length && <div className="muted small">{t("device.skipped", { files: result.skipped.join(", ") })}</div>}
             {result.note && <div className="muted small">{result.note}</div>}
           </div>
         )}

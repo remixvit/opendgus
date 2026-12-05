@@ -465,7 +465,9 @@
     "uploading": "Uploading… this can take a minute",
     "uploaded": "Upload finished",
     "remaining": "{{time}} left",
+    "skipped": "Already on the display (not rewritten): {{files}}",
     "phase": {
+      "check": "Checking existing file: {{file}}",
       "idle": "Starting…",
       "build": "Building the project…",
       "pause": "Pausing the display…",

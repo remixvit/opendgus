@@ -105,7 +105,7 @@ export const bridge: Bridge = window.opendgus ?? browserBridge();
 export class ApiError extends Error {}
 
 export interface UploadProgress {
-  phase: "idle" | "build" | "pause" | "write" | "reset" | "done" | "error";
+  phase: "idle" | "build" | "check" | "pause" | "write" | "reset" | "done" | "error";
   done?: number;
   total?: number;
   file?: string | null;

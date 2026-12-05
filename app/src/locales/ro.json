@@ -453,7 +453,9 @@
     "uploading": "Se încarcă… poate dura un minut",
     "uploaded": "Încărcare terminată",
     "remaining": "mai sunt {{time}}",
+    "skipped": "Fișiere păstrate pe afișaj: {{files}}",
     "phase": {
+      "check": "Se verifică fișierul: {{file}}",
       "idle": "Pornire…",
       "build": "Se construiește proiectul…",
       "pause": "Se pune afișajul pe pauză…",
