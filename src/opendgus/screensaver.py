@@ -37,7 +37,7 @@ def _frames(path: Path, size: tuple[int, int], max_frames: int) -> tuple[list[Im
 
 def remove(project: Project) -> Project:
     ss = project.screensaver
-    gone = {ss.page, *ss.frame_pages} - {None}
+    gone = ({ss.page, *ss.frame_pages} - {None}) if ss.source else set(ss.frame_pages)
     project.pages = [p for p in project.pages if p.id not in gone]
     project.screensaver = Screensaver(timeout_s=ss.timeout_s, wake_page=ss.wake_page, brightness=ss.brightness)
     return project

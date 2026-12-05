@@ -9,6 +9,8 @@ from .addresses import c_header
 BOARD_ENV = {"esp32c3_super_mini": "c3_super_mini", "esp32s3_zero": "s3_zero"}
 DATA = Path(__file__).resolve().parents[1] / "data" / "esp_bridge"
 CONTROLLER = """#include <Arduino.h>
+#include "BridgeWifi.h"
+#include "BridgePanel.h"
 #include "vars.h"
 
 // This file is yours: regenerating the project keeps it.
@@ -45,11 +47,18 @@ def generate(folder: Path, project, board: str) -> dict:
                           + (DATA / "platformio.ini").read_text(encoding="utf-8"),
         ".gitignore": ".pio/\n",
         "src/main.cpp": (DATA / "main.cpp").read_text(encoding="utf-8"),
-        "src/vars.h": c_header(project, project.allocate_vps()),
+        "src/vars.h": c_header(project, project.allocate_vps())
+                      + "#define DGUS_FLASH_MB " + str(project.display.flash_mb) + "\n",
+        "src/BridgeWifi.h": (DATA / "BridgeWifi.h").read_text(encoding="utf-8"),
+        "src/BridgePanel.h": (DATA / "BridgePanel.h").read_text(encoding="utf-8"),
+        "BRIDGE_API.md": (DATA / "BRIDGE_API.md").read_text(encoding="utf-8"),
         "src/controller.cpp": CONTROLLER,
     }
     files.update({"src/wifi/" + f.name: f.read_text(encoding="utf-8")
                   for f in (DATA / "wifi").iterdir() if f.is_file()})
+    driver = DATA.parent / "controllers" / "arduino" / "OpenDGUS" / "src"
+    files.update({"src/" + name: (driver / name).read_text(encoding="utf-8")
+                  for name in ("OpenDGUS.h", "OpenDGUS.cpp")})
     for name, body in files.items():
         path = root / name
         if root not in path.resolve().parents:
@@ -58,7 +67,7 @@ def generate(folder: Path, project, board: str) -> dict:
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8", newline="\n")
-    return {"folder": str(root), "main": "wifi/src/controller.cpp", "files": sorted(files)}
+    return {"folder": str(root), "main": "wifi/src/controller.cpp", "files": sorted(files), "api_guide": "wifi/BRIDGE_API.md"}
 
 
 def compile_bridge(folder: Path, board: str) -> dict:

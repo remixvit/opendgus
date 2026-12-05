@@ -66,3 +66,13 @@ when I press a button"), do both halves:
 Arduino Nano/Uno use SoftwareSerial on D10/D11, reliable only up to 38400 baud: set the display baud with
 `set_display(baud=38400)` first. Home Assistant / MQTT: `generate_controller_project(..., mqtt=True)` on a network
 board (pico2w, esp32, mp_pico2w, mp_esp32, rpi, pc).
+
+### Wi-Fi ESP display bridge
+
+Use generate_esp_bridge_project, then read_controller_file(board=..., path="wifi/BRIDGE_API.md").
+Edit wifi/src/controller.cpp, regenerate after building or changing HMI VP addresses, and
+call compile_esp_bridge_project. BridgeWifi provides asynchronous scan/join and AP/status.
+BridgePanel and the bundled DGUS driver provide RTC sync, touch, Unicode labels and screensaver.
+Use analog_clock with an authored page via set_screensaver(page=...), and ascii_keypad with
+masked input handled by the ESP. The built-in agent works on the open project only: ask the
+user to open a new blank project in the editor rather than overwriting an unrelated project.

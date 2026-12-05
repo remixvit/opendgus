@@ -17,6 +17,7 @@ public:
     void setName(const String& name) { _apName = name; }
     void loop();
     void stop();
+    bool connecting() const { return _staConnecting; }
 
     void onConnect(ConnectCallback cb) { _onConnect = cb; }
     void onClose(CloseCallback cb)     { _onClose = cb; }

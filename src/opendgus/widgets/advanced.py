@@ -1,9 +1,11 @@
 """High-level wrappers around DGUS controls that were previously expert-only."""
 from __future__ import annotations
 
+import math
+import string
 from typing import Literal
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from pydantic import Field
 
 from .base import Props, Record, Widget, touch_area, widget
@@ -72,6 +74,94 @@ class Clock(Widget):
         p = self.props(c)
         return [Record("rtc_text", dict(x=c.x, y=c.y, fmt=p.format, font_x=p.font_x,
                                          color=_rgb565(ctx, p.color)))]
+
+
+class AnalogClockProps(Props):
+    dial: str = "muted"
+    hands: str = "text"
+    seconds: str = "primary"
+
+
+@widget
+class AnalogClock(Widget):
+    key, title, category = "analog_clock", "Analog clock", "display"
+    doc = "Analog clock with generated moving hand icons. Set the DWIN RTC from the controller."
+    verified = "csharp"
+    runtime_input = "display RTC; BridgePanel::setClock sets it over UART"
+    props_model = AnalogClockProps
+
+    def draw(self, ctx, c, img, pressed=False):
+        x, y = c.x+c.w//2, c.y+c.h//2
+        r = max(2,min(c.w,c.h)//2-3)
+        draw = ImageDraw.Draw(img)
+        color = ctx.rgb(self.props(c).dial)
+        draw.ellipse((x-r,y-r,x+r,y+r),outline=color,width=max(1,r//55))
+        for i in range(60):
+            angle = i*math.tau/60
+            u,v = math.sin(angle),-math.cos(angle)
+            end = r-5
+            start = max(1,end-(max(5,r//10) if i%5==0 else max(2,r//32)))
+            draw.line((x+start*u,y+start*v,x+end*u,y+end*v),fill=color,width=2 if i%5==0 else 1)
+
+    def expand(self, ctx, c):
+        p = self.props(c)
+        r = min(c.w,c.h)//2-6
+        if r < 26:
+            raise ValueError("analog_clock needs at least 64x64 pixels")
+        values = dict(x=c.x+c.w//2,y=c.y+c.h//2,icon_lib=ctx.icon_lib)
+        for name,frac,width,color in (("hour",.53,max(5,r//13),p.hands),
+                                      ("minute",.75,max(4,r//21),p.hands),
+                                      ("second",.86,max(3,r//38),p.seconds)):
+            length,axis = int(r*frac),width+4
+            hand = Image.new("RGB",(axis*2+1,length+axis+8),"black")
+            ImageDraw.Draw(hand).line((axis,length+4,axis,4),fill=ctx.rgb(color),width=width)
+            values.update({f"icon_{name}":ctx.icon(hand),f"{name}_cx":axis,f"{name}_cy":length+4})
+        return [Record("analog_clock",values)]
+
+
+class AsciiKeypadProps(Props):
+    layout: Literal["lower","upper","symbols"] = "lower"
+
+
+@widget
+class AsciiKeypad(Widget):
+    key, title, category = "ascii_keypad", "ASCII keypad", "input"
+    doc = "Reports individual ASCII keys. Use three pages for lower/upper/symbols."
+    verified = "csharp"
+    runtime_input = "uint16 key VP: printable ASCII, backspace 8, done 13, cancel 27, next layout 256"
+    needs_var = True
+    var_types = ("uint16",)
+    props_model = AsciiKeypadProps
+
+    def _keys(self, c):
+        layout = self.props(c).layout
+        if layout == "symbols":
+            chars = string.punctuation
+            names = [chars[i:i+10] for i in range(0,len(chars),10)]
+        else:
+            names = ["1234567890","qwertyuiop","asdfghjkl","zxcvbnm"]
+            if layout == "upper":
+                names = [row.upper() for row in names]
+        rows = [[(ch,ord(ch)) for ch in row] for row in names]
+        rows.append([("ABC/123",256),("Пробел",32),("Стереть",8),("Отмена",27),("Готово",13)])
+        if c.w < 300 or c.h < 140:
+            raise ValueError("ascii_keypad needs at least 300x140 pixels")
+        rh = c.h//len(rows)
+        for row,keys in enumerate(rows):
+            cw = c.w//len(keys)
+            for col,(label,value) in enumerate(keys):
+                yield c.x+col*cw+2,c.y+row*rh+2,cw-4,rh-4,label,value
+
+    def draw(self, ctx, c, img, pressed=False):
+        for x,y,w,h,label,_ in self._keys(c):
+            ctx.r.rect(img,(x,y,x+w,y+h),"surface",radius=5)
+            ctx.r.text(img,(x,y,w,h),label,None,max(10,min(w//5 if len(label)>1 else 22,h//2)),
+                       "semibold","text","center","middle")
+
+    def expand(self, ctx, c):
+        vp = ctx.require_var(c)
+        return [Record("return_key",dict(x1=x,y1=y,x2=x+w,y2=y+h,page=ctx.page.id,vp=vp,key_code=value))
+                for x,y,w,h,_,value in self._keys(c)]
 
 
 class QRProps(Props):

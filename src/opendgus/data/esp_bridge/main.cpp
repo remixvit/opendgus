@@ -4,6 +4,10 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include "wifi/APPortal.h"
+#include "BridgeWifi.h"
+#if __has_include("vars.h")
+#include "vars.h"
+#endif
 #include "wifi/WiFiConnect.h"
 #include <cJSON.h>
 #include <esp_ota_ops.h>
@@ -45,7 +49,13 @@ WiFiConnect wifi;
 WebServer dashboard(80);
 WiFiClient conn;
 bool paired = false, serving = false, setupAP = false;
-bool portalSaved = false, portalClose = false;
+bool portalSaved = false, portalClose = false, localAP = false, suppressSetup = false;
+bool dashboardOn = false;
+BridgeWifi::Job scanJob = BridgeWifi::Job::idle, joinJob = BridgeWifi::Job::idle;
+BridgeWifi::Network scanResults[20];
+unsigned foundNetworks = 0;
+Config pending{};
+uint32_t joiningAt = 0, scanAt = 0;
 uint32_t retryAt = 0, portalSavedAt = 0, activityAt = 0;
 char challenge[33], serialLine[384];
 unsigned serialLength = 0;
@@ -393,16 +403,32 @@ bool request() {
   respond(error,extra);
   return !error;
 }
+void boardDefaults(Config &value) {
+#if CONFIG_IDF_TARGET_ESP32S3
+  value.rx = 2; value.tx = 1;
+#else
+  value.rx = 4; value.tx = 5;
+#endif
+#if defined(DGUS_BAUD) && defined(DGUS_FLASH_MB)
+  value.baud = DGUS_BAUD;
+  value.flashMb = DGUS_FLASH_MB;
+#else
+  value.baud = 115200;
+  value.flashMb = 8;
+#endif
+}
 void setupMode() {
   char name[32];
   snprintf(name,sizeof(name),"OpenDGUS-Setup-%04lX",(unsigned long)(ESP.getEfuseMac() & 0xffff));
+  portalSaved = portalClose = false;
   portal.setName(name);
   setupAP = portal.begin();
   retryAt = millis();
   if (setupAP) Serial.printf("Setup AP: %s http://192.168.4.1/\n", name);
 }
 void connectWifi() {
-  wifi.begin(cfg.ssid,cfg.password);
+  if (localAP) wifi.beginSTA(cfg.ssid,cfg.password);
+  else wifi.begin(cfg.ssid,cfg.password);
   retryAt = millis();
 }
 void acceptedWiFi(const String &ssid, const String &password) {
@@ -410,13 +436,7 @@ void acceptedWiFi(const String &ssid, const String &password) {
   if (!paired) {
     next.version = 1;
     esp_fill_random(next.key, sizeof(next.key));
-#if CONFIG_IDF_TARGET_ESP32S3
-    next.rx = 2; next.tx = 1;
-#else
-    next.rx = 4; next.tx = 5;
-#endif
-    next.baud = 115200;
-    next.flashMb = 8;
+
   }
   strlcpy(next.ssid, ssid.c_str(), sizeof(next.ssid));
   strlcpy(next.password, password.c_str(), sizeof(next.password));
@@ -427,12 +447,58 @@ void acceptedWiFi(const String &ssid, const String &password) {
   }
   cfg = next;
   paired = true;
-  if (configured()) dwin.begin(cfg.baud, SERIAL_8N1, cfg.rx, cfg.tx);
   portalSaved = true;
   portalSavedAt = millis();
 }
+// All Wi-Fi jobs are polled between controller ticks, never in the upload path.
+void pollScan() {
+  if (scanJob != BridgeWifi::Job::busy) return;
+  int16_t n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_RUNNING && left(scanAt, 12000)) return;
+  foundNetworks = 0;
+  if (n >= 0) {
+    for (int i = 0; i < n; ++i) {
+      String ssid = WiFi.SSID(i);
+      if (ssid.isEmpty()) continue;
+      int32_t rssi = WiFi.RSSI(i);
+      unsigned old = 0;
+      while (old < foundNetworks && scanResults[old].ssid != ssid) ++old;
+      if (old < foundNetworks) {
+        if (scanResults[old].rssi >= rssi) continue;
+        for (unsigned j = old; j+1 < foundNetworks; ++j) scanResults[j] = scanResults[j+1];
+        --foundNetworks;
+      }
+      unsigned pos = 0;
+      while (pos < foundNetworks && scanResults[pos].rssi >= rssi) ++pos;
+      if (pos >= 20) continue;
+      if (foundNetworks < 20) ++foundNetworks;
+      for (unsigned j = foundNetworks-1; j > pos; --j) scanResults[j] = scanResults[j-1];
+      scanResults[pos] = {ssid,rssi,WiFi.encryptionType(i) != WIFI_AUTH_OPEN};
+    }
+  }
+  WiFi.scanDelete();
+  scanJob = n >= 0 ? BridgeWifi::Job::done : BridgeWifi::Job::failed;
+}
+void pollJoin() {
+  if (joinJob != BridgeWifi::Job::busy) return;
+  if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress() && WiFi.SSID() == pending.ssid) {
+    if (prefs.putBytes("settings", &pending, sizeof(pending)) == sizeof(pending)) {
+      cfg = pending;
+      memset(&pending,0,sizeof(pending));
+      paired = true;
+      joinJob = BridgeWifi::Job::done;
+      return;
+    }
+  } else if (left(joiningAt, 20000)) return;
+  memset(&pending,0,sizeof(pending));
+  joinJob = BridgeWifi::Job::failed;
+  WiFi.disconnect(false,false);
+  if (paired) connectWifi();
+  else if (!suppressSetup && !localAP) setupMode();
+}
 void network() {
   if (setupAP) {
+    pollScan();
     portal.loop();
     if (portalSaved && (portalClose || !left(portalSavedAt,60000))) {
       portal.stop();
@@ -441,19 +507,28 @@ void network() {
     }
     return;
   }
-  wifi.loop();
-  if (paired && WiFi.status() == WL_CONNECTED) {
+  pollScan();
+  pollJoin();
+  if (setupAP) return;
+  if (joinJob != BridgeWifi::Job::busy) wifi.loop();
+  const bool wlan = paired && WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress()
+                    && joinJob != BridgeWifi::Job::busy;
+  if (wlan || localAP) {
+    if (!dashboardOn) { dashboard.begin(); dashboardOn = true; }
+    if (mode == Mode::idle) dashboard.handleClient();
+  } else if (dashboardOn) { dashboard.stop(); dashboardOn = false; }
+  if (wlan) {
     if (!serving) {
-      listener.begin(); dashboard.begin(); serving = true;
+      listener.begin(); serving = true;
       Serial.printf("LAN: %s:%u\n",WiFi.localIP().toString().c_str(),8267);
     }
-    if (mode == Mode::idle) dashboard.handleClient();
     if (!conn) {
       // A dropped TCP session never carries a partially written transaction into the next one.
       abortSession();
       conn.stop();
       conn = listener.accept();
       if (!conn) return;
+      if (conn.localIP() != WiFi.localIP()) { conn.stop(); return; }
       conn.setNoDelay(true);
       activityAt = millis();
       nonce();
@@ -468,20 +543,93 @@ void network() {
     if (reboot) { delay(300); ESP.restart(); }
   } else {
     if (serving) {
-      abortSession(); conn.stop(); listener.end(); dashboard.stop(); serving=false;
+      abortSession(); conn.stop(); listener.end(); serving=false;
       retryAt = millis();
     }
-    if (!left(retryAt,20000)) { if (paired) connectWifi(); else setupMode(); }
+    if (!left(retryAt,20000) && joinJob != BridgeWifi::Job::busy && scanJob != BridgeWifi::Job::busy) {
+      if (paired) connectWifi();
+      else if (!suppressSetup && !localAP) setupMode();
+    }
   }
 }
 }
+namespace BridgeWifi {
+Status status() {
+  const bool sta = WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress() && joinJob != Job::busy;
+  const bool ap = setupAP || localAP;
+  return {sta,ap,sta ? WiFi.SSID() : String(), ap ? WiFi.softAPSSID() : String(), sta ? WiFi.localIP() : IPAddress(),
+          sta ? WiFi.gatewayIP() : IPAddress(), ap ? WiFi.softAPIP() : IPAddress(),
+          sta ? WiFi.RSSI() : 0, ap ? WiFi.channel() : 0, ap ? WiFi.softAPgetStationNum() : uint8_t(0)};
+}
+bool scan() {
+  if (mode != Mode::idle || conn || scanJob == Job::busy || joinJob == Job::busy || (setupAP && portal.connecting())) return false;
+  // Preserve AP and STA; the ESP's radio can scan only if STA is enabled.
+  if (setupAP || localAP) WiFi.mode(WIFI_AP_STA);
+  else WiFi.mode(WIFI_STA);
+  scanAt = millis();
+  int n = WiFi.scanNetworks(true,true,false,100);
+  scanJob = n == WIFI_SCAN_RUNNING || n >= 0 ? Job::busy : Job::failed;
+  return scanJob == Job::busy;
+}
+Job scanState() { return scanJob; }
+unsigned count() { return foundNetworks; }
+bool result(unsigned index, Network &out) {
+  if (index >= foundNetworks || scanJob == Job::busy) return false;
+  out = scanResults[index]; return true;
+}
+bool join(const String &ssid, const String &password) {
+  if (mode != Mode::idle || conn || scanJob == Job::busy || joinJob == Job::busy ||
+      (setupAP && portal.connecting()) || ssid.isEmpty() || ssid.length() > 32 ||
+      password.length() > 64 || strlen(ssid.c_str()) != ssid.length() ||
+      strlen(password.c_str()) != password.length()) return false;
+  if (setupAP) {
+    portal.stop(); setupAP = portalSaved = portalClose = false;
+  }
+  pending = cfg;
+  if (!paired) {
+    pending.version = 1;
+    esp_fill_random(pending.key, sizeof(pending.key));
+  }
+  strlcpy(pending.ssid,ssid.c_str(),sizeof(pending.ssid));
+  strlcpy(pending.password,password.c_str(),sizeof(pending.password));
+  joinJob = Job::busy;
+  joiningAt = millis();
+  WiFi.disconnect(false,false);
+  if (localAP) wifi.beginSTA(pending.ssid,pending.password);
+  else wifi.begin(pending.ssid,pending.password);
+  return true;
+}
+Job joinState() { return joinJob; }
+bool setAP(bool enabled) {
+  if (mode != Mode::idle || conn || joinJob == Job::busy || scanJob == Job::busy ||
+      (setupAP && portal.connecting())) return false;
+  if (enabled && (setupAP || localAP)) return true;
+  if (!enabled) {
+    if (setupAP) { portal.stop(); setupAP = portalSaved = portalClose = false; }
+    if (localAP) WiFi.softAPdisconnect(true);
+    localAP = false;
+    suppressSetup = true;
+    WiFi.mode(WIFI_STA);
+    return true;
+  }
+  char name[26];
+  snprintf(name,sizeof(name),"OpenDGUS-%04lX",(unsigned long)(ESP.getEfuseMac() & 0xffff));
+  WiFi.mode(WIFI_AP_STA);
+  localAP = WiFi.softAP(name,nullptr,1,false,1);
+  if (!localAP) WiFi.mode(WIFI_STA);
+  return localAP;
+}
+}
+
 void setup() {
   Serial.begin(115200);
   if (prefs.begin("opendgus",false) && prefs.getBytesLength("settings") == sizeof(cfg) &&
       prefs.getBytes("settings",&cfg,sizeof(cfg)) == sizeof(cfg) && cfg.version == 1) {
     paired = true;
-    if (configured()) dwin.begin(cfg.baud,SERIAL_8N1,cfg.rx,cfg.tx);
+  } else {
+    cfg = {}; boardDefaults(cfg);
   }
+  if (configured()) dwin.begin(cfg.baud,SERIAL_8N1,cfg.rx,cfg.tx);
   WiFi.persistent(false);
   WiFi.setAutoReconnect(true);
   portal.onConnect(acceptedWiFi);

@@ -228,16 +228,29 @@ def set_theme(colors: Optional[dict[str, str]] = None, font: str = "", radius: O
 
 def set_screensaver(image: str = "", enabled: Optional[bool] = None, timeout_s: Optional[int] = None,
                     frame_ms: Optional[int] = None, wake_page: Optional[int] = None,
-                    brightness: Optional[int] = None, remove: bool = False) -> dict:
+                    brightness: Optional[int] = None, remove: bool = False, page: Optional[int] = None) -> dict:
     """Screensaver shown by the controller after timeout_s without a touch (a touch goes back). image: assets/...
-    picture or animated GIF (absolute paths are copied in); it (re)builds the screensaver page(s). wake_page -1 =
+    picture or animated GIF (absolute paths are copied in); it builds screensaver pages. For an authored page
+    with analog_clock, pass page=<id> instead of image. Do not use page 0. wake_page -1 =
     back to the page that was showing; brightness -1 = unchanged. remove=True deletes the pages. The stock display
     firmware cannot do this alone: generate_controller_project adds the code."""
     from .. import screensaver as SS
     with SESSION.lock:
         p = SESSION.load()
+        if page is not None and (remove or image):
+            raise ToolError("Choose an existing screensaver page or an image, not both.")
         if remove:
             SS.remove(p)
+        elif page is not None:
+            if page == 0:
+                raise ToolError("Page 0 is the boot page. Add a separate screensaver page.")
+            p.page(page)
+            old = p.screensaver
+            if old.source and page in [old.page, *old.frame_pages]:
+                raise ToolError("Choose a normal page, not a generated animation frame.")
+            SS.remove(p)
+            p.screensaver.page = page
+            p.screensaver.enabled = True
         elif image:
             try:
                 SS.apply(p, SESSION.require(), image, timeout_s=timeout_s, frame_ms=frame_ms,
@@ -255,7 +268,7 @@ def set_screensaver(image: str = "", enabled: Optional[bool] = None, timeout_s: 
             if brightness is not None:
                 ss["brightness"] = None if brightness == -1 else brightness
         if ss["enabled"] and ss["page"] is None:
-            raise ToolError("no screensaver page yet: pass image='assets/...' first")
+            raise ToolError("no screensaver page yet: pass page=<id> or image='assets/...' first")
         p.screensaver = type(p.screensaver).model_validate(ss)
         if not image and frame_ms is not None and p.screensaver.page is not None:
             for c in p.page(p.screensaver.page).controls:
@@ -275,14 +288,16 @@ def set_screensaver(image: str = "", enabled: Optional[bool] = None, timeout_s: 
 # ======================================================================= variables
 
 def add_variable(name: str, type: Literal["int16", "uint16", "int32", "uint32", "text", "bits"] = "int16",
-                 init: Any = 0, decimals: int = 0, length: int = 16, doc: str = "", vp: Optional[int] = None) -> dict:
+                 init: Any = 0, decimals: int = 0, length: int = 16, doc: str = "", vp: Optional[int] = None,
+                 text_encoding: Optional[Literal["utf-16-be"]] = None) -> dict:
     """Add a named variable (the data shared with the MCU). VP address is auto-allocated unless `vp` is given.
-    decimals: fixed-point display (value 215 with decimals=1 shows 21.5)."""
+    decimals: fixed-point display (value 215 with decimals=1 shows 21.5). For Unicode Live text
+    pass text_encoding="utf-16-be"; length then counts 16-bit words."""
     with SESSION.lock:
         p = SESSION.load()
         if any(v.name == name for v in p.variables):
             raise ToolError(f"variable {name!r} exists")
-        p.variables.append(Variable(name=name, type=type, init=init, decimals=decimals, length=length, doc=doc, vp=vp))
+        p.variables.append(Variable(name=name, type=type, init=init, decimals=decimals, length=length, doc=doc, vp=vp, text_encoding=text_encoding))
         SESSION.save(p)
         return {"name": name, "vp": f"0x{p.allocate_vps()[name]:04X}"}
 
@@ -745,7 +760,9 @@ def compile_controller(board: str = "") -> dict:
 def generate_esp_bridge_project(board: Literal["esp32c3_super_mini", "esp32s3_zero"]) -> dict:
     """Generate a PlatformIO controller project that retains Wi-Fi DWIN upload and ESP OTA.
     Use read_controller_file and write_controller_file with the same board and 'wifi/src/controller.cpp'
-    to edit the user logic. Its dwinUserLoop receives the UART only when the uploader is idle.
+    to edit user logic. Read 'wifi/BRIDGE_API.md' for the packaged DGUS driver, clock, keypad, async Wi-Fi
+    scan/join/status/AP controls. Do not replace generated main.cpp. The UART is only supplied when
+    the uploader is idle.
     Regenerating refreshes the VP address map and retains the controller.cpp user code."""
     from ..codegen import esp_bridge
     with SESSION.lock:
