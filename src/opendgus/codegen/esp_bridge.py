@@ -18,7 +18,7 @@ void dwinUserSetup() {
 
 void dwinUserLoop(HardwareSerial *display) {
   // Called only while the ESP bridge has no active upload session.
-  // display == nullptr until DWIN pins are configured over USB.
+  // display == nullptr until DWIN UART is configured.
   // Service sensors and write current values to the VP addresses in vars.h.
   (void)display;
 }
@@ -48,12 +48,15 @@ def generate(folder: Path, project, board: str) -> dict:
         "src/vars.h": c_header(project, project.allocate_vps()),
         "src/controller.cpp": CONTROLLER,
     }
+    files.update({"src/wifi/" + f.name: f.read_text(encoding="utf-8")
+                  for f in (DATA / "wifi").iterdir() if f.is_file()})
     for name, body in files.items():
         path = root / name
         if root not in path.resolve().parents:
             raise ValueError("Controller source must stay inside its project.")
         if name == "src/controller.cpp" and path.exists():
             continue
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8", newline="\n")
     return {"folder": str(root), "main": "wifi/src/controller.cpp", "files": sorted(files)}
 

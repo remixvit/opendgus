@@ -3,6 +3,8 @@
 #include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include "wifi/APPortal.h"
+#include "wifi/WiFiConnect.h"
 #include <cJSON.h>
 #include <esp_ota_ops.h>
 #include <esp_system.h>
@@ -38,10 +40,13 @@ Config cfg{};
 Preferences prefs;
 HardwareSerial dwin(1);
 WiFiServer listener(8267);
-WebServer portal(80);
+APPortal portal("OpenDGUS-Setup");
+WiFiConnect wifi;
+WebServer dashboard(80);
 WiFiClient conn;
 bool paired = false, serving = false, setupAP = false;
-uint32_t retryAt = 0, setupAt = 0, activityAt = 0;
+bool portalSaved = false, portalClose = false;
+uint32_t retryAt = 0, portalSavedAt = 0, activityAt = 0;
 char challenge[33], serialLine[384];
 unsigned serialLength = 0;
 bool discardSerial = false;
@@ -113,6 +118,15 @@ void provision(char *line, unsigned len) {
   if (!strcmp(line, "status")) {
     Serial.printf("%s Wi-Fi: %s, IP: %s, DWIN: %s\n", chip, serving ? "online" : "offline",
         WiFi.localIP().toString().c_str(), configured() ? "configured" : "disabled");
+    if (setupAP) Serial.printf("Portal: %s http://192.168.4.1/\n", WiFi.softAPSSID().c_str());
+    return;
+  }
+  if (!strcmp(line, "pair")) {
+    if (paired && serving) {
+      Serial.printf("PAIR %s ", WiFi.localIP().toString().c_str());
+      for (uint8_t b : cfg.key) Serial.printf("%02x", b);
+      Serial.println();
+    } else Serial.println("Pairing requires Wi-Fi");
     return;
   }
   if (mode != Mode::idle) { Serial.println("Busy"); return; }
@@ -380,34 +394,60 @@ bool request() {
   return !error;
 }
 void setupMode() {
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_AP);
   char name[32];
   snprintf(name,sizeof(name),"OpenDGUS-Setup-%04lX",(unsigned long)(ESP.getEfuseMac() & 0xffff));
-  if (WiFi.softAP(name,nullptr,1,false,1)) {
-    setupAP = true;
-    setupAt = millis();
-    portal.begin();
-    Serial.println("Setup AP: provision using USB serial, not Wi-Fi");
-  }
+  portal.setName(name);
+  setupAP = portal.begin();
+  retryAt = millis();
+  if (setupAP) Serial.printf("Setup AP: %s http://192.168.4.1/\n", name);
 }
 void connectWifi() {
-  if (setupAP) { portal.stop(); WiFi.softAPdisconnect(true); setupAP = false; }
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(cfg.ssid,cfg.password);
+  wifi.begin(cfg.ssid,cfg.password);
   retryAt = millis();
+}
+void acceptedWiFi(const String &ssid, const String &password) {
+  Config next = cfg;
+  if (!paired) {
+    next.version = 1;
+    esp_fill_random(next.key, sizeof(next.key));
+#if CONFIG_IDF_TARGET_ESP32S3
+    next.rx = 2; next.tx = 1;
+#else
+    next.rx = 4; next.tx = 5;
+#endif
+    next.baud = 115200;
+    next.flashMb = 8;
+  }
+  strlcpy(next.ssid, ssid.c_str(), sizeof(next.ssid));
+  strlcpy(next.password, password.c_str(), sizeof(next.password));
+  if (prefs.putBytes("settings", &next, sizeof(next)) != sizeof(next)) {
+    Serial.println("Cannot save Wi-Fi; restarting");
+    ESP.restart();
+    return;
+  }
+  cfg = next;
+  paired = true;
+  if (configured()) dwin.begin(cfg.baud, SERIAL_8N1, cfg.rx, cfg.tx);
+  portalSaved = true;
+  portalSavedAt = millis();
 }
 void network() {
   if (setupAP) {
-    portal.handleClient();
-    if (paired && !left(setupAt,60000)) connectWifi();
+    portal.loop();
+    if (portalSaved && (portalClose || !left(portalSavedAt,60000))) {
+      portal.stop();
+      setupAP = false;
+      WiFi.mode(WIFI_STA);
+    }
     return;
   }
+  wifi.loop();
   if (paired && WiFi.status() == WL_CONNECTED) {
     if (!serving) {
-      listener.begin(); serving = true;
+      listener.begin(); dashboard.begin(); serving = true;
       Serial.printf("LAN: %s:%u\n",WiFi.localIP().toString().c_str(),8267);
     }
+    if (mode == Mode::idle) dashboard.handleClient();
     if (!conn) {
       // A dropped TCP session never carries a partially written transaction into the next one.
       abortSession();
@@ -428,10 +468,10 @@ void network() {
     if (reboot) { delay(300); ESP.restart(); }
   } else {
     if (serving) {
-      abortSession(); conn.stop(); listener.end(); serving=false;
+      abortSession(); conn.stop(); listener.end(); dashboard.stop(); serving=false;
       retryAt = millis();
     }
-    if (!paired || !left(retryAt,20000)) setupMode();
+    if (!left(retryAt,20000)) { if (paired) connectWifi(); else setupMode(); }
   }
 }
 }
@@ -444,7 +484,21 @@ void setup() {
   }
   WiFi.persistent(false);
   WiFi.setAutoReconnect(true);
-  portal.onNotFound([]() { portal.send(200,"text/plain","OpenDGUS setup: configure over USB serial. No network upload or OTA here."); });
+  portal.onConnect(acceptedWiFi);
+  portal.onClose([]() { portalClose = true; });
+  dashboard.on("/", HTTP_GET, []() {
+    dashboard.send(200,"text/html; charset=utf-8",
+      "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
+      "<meta charset=utf-8><title>OpenDGUS ESP32</title><h1>OpenDGUS ESP32</h1>"
+      "<p>ESP32 is connected. Use OpenDGUS_Ru to check the display or upload a project.</p>"
+      "<p><a href='/api/status'>Status JSON</a></p>");
+  });
+  dashboard.on("/api/status", HTTP_GET, []() {
+    String json = String("{\"chip\":\"") + chip + "\",\"ip\":\"" +
+      WiFi.localIP().toString() + "\",\"uart_configured\":" +
+      (configured() ? "true}" : "false}");
+    dashboard.send(200,"application/json",json);
+  });
   if (paired) connectWifi(); else setupMode();
   dwinUserSetup();
 }

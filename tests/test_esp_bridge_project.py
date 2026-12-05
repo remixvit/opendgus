@@ -16,6 +16,8 @@ def test_wifi_controller_template_retains_user_logic(tmp_path):
     esp_bridge.generate(tmp_path, p, "esp32s3_zero")
     assert hook.read_text(encoding="utf-8") == "// retained local logic\n"
     assert (folder / "src/vars.h").is_file()
+    assert (folder / "src/wifi/WiFiConnect.cpp").is_file()
+    assert (folder / "src/wifi/APPortal.cpp").is_file()
     assert find("ESP32-S3 Zero").id == "esp32s3_zero"
     assert find("ESP32-C3 Super Mini").id == "esp32c3_super_mini"
 

@@ -23,6 +23,7 @@ export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void
   const [ports, setPorts] = useState<{ port: string; description: string }[]>([]);
   const [setupPort, setSetupPort] = useState("");
   const [ssid, setSsid] = useState("");
+  const [usbFallback, setUsbFallback] = useState(false);
   const [password, setPassword] = useState("");
   const [progress, setProgress] = useState<UploadProgress | null>(null);
   const [status, setStatus] = useState("");
@@ -65,11 +66,12 @@ export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   };
 
-  const configureUsb = async () => {
+  const configureUsb = async (fallback = false) => {
     setBusy("setup"); setError(""); setInfo(null); setStatus("");
     try {
       await useStore.getState().flushSave();
-      const result = await api.setupEsp<EspInfo>(setupPort, ssid, password);
+      const result = fallback ? await api.setupEsp<EspInfo>(setupPort, ssid, password)
+        : await api.pairEspUsb<EspInfo>(setupPort);
       setHost(result.host); setInfo(result.info);
       setHosts(old => Array.from(new Set([...old, result.host])));
       setSetup(false);
@@ -118,6 +120,12 @@ export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void
             <option value="">{t("device.selectPort")}</option>
             {ports.map(p => <option key={p.port} value={p.port}>{p.port} - {p.description}</option>)}
           </select>
+          <p className="muted small">{t("device.espPortalHint")}</p>
+          <button className="btn primary" disabled={!setupPort || !!busy} onClick={() => void configureUsb()}>
+            {t(busy === "setup" ? "device.testing" : "device.espPairUsb")}</button>
+          <button className="btn sm ghost" disabled={!!busy} onClick={() => setUsbFallback(!usbFallback)}>
+            {t("device.espUsbFallback")}</button>
+          {usbFallback && <>
           <label className="field"><span>{t("device.espWifiName")}</span>
             <input value={ssid} disabled={!!busy} onChange={e => setSsid(e.target.value)} />
           </label>
@@ -125,8 +133,9 @@ export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void
             <input type="password" autoComplete="off" value={password} disabled={!!busy}
               onChange={e => setPassword(e.target.value)} />
           </label>
-          <button className="btn primary" disabled={!setupPort || !ssid || !!busy} onClick={() => void configureUsb()}>
+          <button className="btn primary" disabled={!setupPort || !ssid || !!busy} onClick={() => void configureUsb(true)}>
             {t(busy === "setup" ? "device.testing" : "device.espJoinWifi")}</button>
+          </>}
         </div>}
         <label className="field"><span>{t("device.espAddress")}</span>
           <input value={host} list="opendgus-esp-addresses" placeholder="192.168.1.50" disabled={!!busy}

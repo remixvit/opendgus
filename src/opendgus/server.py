@@ -112,6 +112,18 @@ def create_app(token: str = TOKEN) -> FastAPI:
             return JSONResponse({"error": "Could not save local ESP pairing."}, status_code=500)
         return {"ok": True}
 
+    @app.post("/api/esp/usb-pair")
+    def usb_pair_esp(body: dict = Body(...)):
+        from .device.esp_provision import pair_usb
+        from .device.esp_network import EspNetworkError
+        port = body.get("port")
+        if not isinstance(port, str):
+            return JSONResponse({"error": "Select the USB port."}, status_code=400)
+        try:
+            return pair_usb(port)
+        except (ValueError, EspNetworkError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
     @app.post("/api/esp/usb-setup")
     def usb_setup_esp(body: dict = Body(...)):
         from .device.esp_provision import configure

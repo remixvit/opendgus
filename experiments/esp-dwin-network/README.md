@@ -2,10 +2,19 @@
 
 - `pio run` builds the LAN bridge for C3 Super Mini and Waveshare S3 Zero.
   This uses the same canonical firmware source that the editor exports.
-- The first installation is over USB. In the editor open **Upload → Wi-Fi ESP32 →
-  Set up ESP32 over USB**, choose the ESP COM port and enter the Wi-Fi credentials
-  locally. This configures the already installed bridge and stores a random pairing
-  key on the board and PC, outside the project. The setup AP is informational only.
+- First install the firmware over USB. For a new board, join the temporary
+  OpenDGUS-Setup-XXXX network from a phone, then open http://192.168.4.1.
+  The page uses WiFiConnect and APPortal from mpcb-iot-core. Choose the
+  local Wi-Fi, then close the setup access point (it also closes by itself).
+  This access point is open; use it only in a trusted place, or provision over
+  USB instead if you don't want to enter Wi-Fi credentials on the setup page.
+- In Upload > Wi-Fi ESP32 > Set up or pair ESP32, select the COM port and
+  click Pair over USB once. The key stays local, outside the project, and
+  the USB cable is no longer needed afterwards. The LAN web page at the
+  board's IP shows status only; uploads and OTA still use OpenDGUS_Ru.
+- Web setup on a new board defaults to DWIN 8 MiB at 115200 baud. To change
+  these UART parameters, use the USB setup option with the correct project
+  open. It does not change the DWIN's own configuration.
 - C3 default ESP RX/TX pins are GPIO4/5; S3 defaults are GPIO2/1.
   Connect RX to the other device's TX, and join grounds. The S3 mapping was verified
   against a real DWIN by reading its version and page at 115200 without flash writes.

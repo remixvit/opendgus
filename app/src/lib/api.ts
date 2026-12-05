@@ -148,6 +148,12 @@ export class Api {
     return this.req<{ hosts: string[] }>("/api/esp/pair");
   }
 
+  pairEspUsb<T>(port: string) {
+    return this.req<{ host: string; info: T }>("/api/esp/usb-pair", {
+      method: "POST", body: JSON.stringify({ port }),
+    });
+  }
+
   setupEsp<T>(port: string, ssid: string, password: string) {
     return this.req<{ host: string; info: T }>("/api/esp/usb-setup", {
       method: "POST", body: JSON.stringify({ port, ssid, password }),

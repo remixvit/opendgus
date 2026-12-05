@@ -63,3 +63,35 @@ def configure(port: str, ssid: str, password: str, flash_mb: int, baud: int) -> 
             pass
         time.sleep(0.5)
     raise ValueError("Settings were saved, but the ESP did not join Wi-Fi. Check the network name and password.")
+
+
+USB_PAIR = re.compile(rb"^PAIR ([0-9.]{7,15}) ([0-9a-f]{64})$")
+
+
+def pair_usb(port: str) -> dict:
+    if not PORT.fullmatch(port):
+        raise ValueError("Choose the ESP32's USB serial port.")
+    match = None
+    try:
+        with serial.Serial(port, 115200, timeout=0.25, write_timeout=2) as link:
+            link.reset_input_buffer()
+            link.write(b"pair\n")
+            until = time.monotonic() + 4
+            while time.monotonic() < until:
+                line = link.readline().strip()
+                if line == b"Pairing requires Wi-Fi":
+                    raise ValueError("Connect the ESP in its web setup and close the setup access point first.")
+                match = USB_PAIR.fullmatch(line)
+                if match:
+                    break
+    except (serial.SerialException, OSError) as exc:
+        raise ValueError("Could not use the selected ESP USB port.") from exc
+    if match is None:
+        raise ValueError("The ESP did not respond. Install the firmware with web setup first.")
+    host = private_host(match.group(1).decode("ascii"))
+    try:
+        save_pairing(host, match.group(2).decode("ascii"))
+    except OSError as exc:
+        raise ValueError("Could not save local ESP pairing.") from exc
+    with EspBridge(host) as bridge:
+        return {"host": host, "info": bridge.info()}
