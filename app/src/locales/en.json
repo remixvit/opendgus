@@ -379,6 +379,7 @@
     "sendFailed": "Could not reach the AI engine: {{error}}",
     "thinking": "Thinking",
     "thinkingLive": "Thinking…",
+    "waitingForModel": "Waiting for the AI model…",
     "working": "Working…",
     "you": "You",
     "try": "Try",

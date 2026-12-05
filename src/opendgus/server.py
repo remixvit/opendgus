@@ -41,6 +41,7 @@ from .model import Element, Project
 from .tools import core as T
 
 TOKEN = secrets.token_urlsafe(24)
+MODEL_WAIT_LIMIT = 120.0  # cap a model request even if the stream sends keepalives
 
 
 def tool_schema(fn) -> dict:
@@ -271,26 +272,69 @@ def create_app(token: str = TOKEN) -> FastAPI:
 
         async def run_turn(sid: str, session, msg: dict):
             queue: asyncio.Queue = asyncio.Queue()
+            discard = False
+            deadline = None
+            sent_done = False
+
+            def enqueue(ev):
+                if not discard:
+                    queue.put_nowait(ev)
 
             def emit(ev):
-                loop.call_soon_threadsafe(queue.put_nowait, {**ev, "session": sid})
+                loop.call_soon_threadsafe(enqueue, {**ev, "session": sid})
 
             def work():
-                AI.run(session, str(msg.get("text", "")), emit, provider=msg.get("provider", "anthropic"),
-                       api_key=msg.get("api_key"), model=msg.get("model"), base_url=msg.get("base_url"),
-                       effort=msg.get("effort", "medium"), folder_id=msg.get("folder_id"))
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+                try:
+                    AI.run(session, str(msg.get("text", "")), emit, provider=msg.get("provider", "anthropic"),
+                           api_key=msg.get("api_key"), model=msg.get("model"), base_url=msg.get("base_url"),
+                           effort=msg.get("effort", "medium"), folder_id=msg.get("folder_id"))
+                finally:
+                    loop.call_soon_threadsafe(enqueue, None)
 
             fut = loop.run_in_executor(None, work)
             while True:
-                ev = await queue.get()
+                try:
+                    # Only expire an actually empty queue; consume already delivered provider events first.
+                    if not queue.empty():
+                        ev = queue.get_nowait()
+                    elif deadline is None:
+                        ev = await queue.get()
+                    else:
+                        ev = await asyncio.wait_for(queue.get(), timeout=max(0, deadline-loop.time()))
+                except asyncio.TimeoutError:
+                    session.cancel.set()
+                    discard = True
+                    # A subsequent user message may start a fresh turn; this worker can no longer edit.
+                    if sessions.get(sid) is session:
+                        sessions[sid] = AI.ChatSession(provider=session.provider, history=session.history.copy(),
+                                                       yandex_scope=session.yandex_scope)
+                    fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+                    await send({"type": "error", "session": sid, "message":
+                                "Модель слишком долго не завершала запрос. Изменения в проекте сохранены. "
+                                "Напиши «Продолжай с места остановки»."})
+                    await send({"type": "done", "session": sid, "stop_reason": "error"})
+                    return
                 if ev is None:
                     break
+                if ev["type"] == "model_wait":
+                    deadline = loop.time()+MODEL_WAIT_LIMIT
+                elif ev["type"] in {"model_ready", "tool_call", "done"}:
+                    deadline = None
+                if ev["type"] == "done":
+                    sent_done = True
                 try:
                     await send(ev)
                 except Exception:
-                    session.cancel.set()       # socket gone: stop the agent
-            await fut
+                    session.cancel.set()
+            try:
+                await fut
+            except Exception:
+                if not sent_done:
+                    await send({"type": "error", "session": sid, "message":
+                                "Не удалось завершить запрос. Применённые изменения сохранены."})
+            finally:
+                if not sent_done:
+                    await send({"type": "done", "session": sid, "stop_reason": "error"})
 
         try:
             while True:

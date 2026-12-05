@@ -219,8 +219,8 @@ function Transcript() {
         </div>
       )}
       {chat.items.map((it, i) => <Item key={it.key} item={it} live={chat.running && i === chat.items.length - 1} onImageLoad={followLatest} />)}
-      {chat.running && !streaming && last?.kind !== "tool" && (
-        <div className="ai-working"><span className="dots"><i /><i /><i /></span> {t("ai.working")}</div>
+      {chat.running && !streaming && (last?.kind !== "tool" || chat.waitingForModel) && (
+        <div className="ai-working"><span className="dots"><i /><i /><i /></span> {t(chat.waitingForModel ? "ai.waitingForModel" : "ai.working")}</div>
       )}
     </div>
   );

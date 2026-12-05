@@ -20,7 +20,7 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
          client: Optional[openai.OpenAI] = None, streaming: bool = True, system_note: str = "",
          status_message: Optional[Callable[[int], str]] = None) -> None:
     if client is None:
-        client = openai.OpenAI(api_key=api_key or "not-needed", base_url=base_url or None)
+        client = openai.OpenAI(api_key=api_key or "not-needed", base_url=base_url or None, timeout=75, max_retries=0)
     tds = {t.name: t for t in tool_defs()}
     tools = [{"type": "function", "function": {"name": t.name, "description": t.description[:1000],
                                                "parameters": t.schema}} for t in tds.values()]
@@ -30,31 +30,34 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
         if system_note:
             system += "\n\n" + system_note
         msgs.append({"role": "system", "content": system})
-    msgs.append({"role": "user", "content": project_context() + "\n\n" + user_text})
+    turn_text = project_context() + "\n\n" + user_text
+    msgs.append({"role": "user", "content": turn_text})
 
     for _ in range(MAX_TOOL_ROUNDS):
         text, calls = [], {}
         try:
             finish = None
             session.check()
+            emit({"type": "model_wait"})
             if streaming:
                 stream = client.chat.completions.create(model=model, messages=msgs, tools=tools, stream=True)
-                for chunk in stream:
-                    session.check()
-                    if not chunk.choices:
-                        continue
-                    ch = chunk.choices[0]
-                    d = ch.delta
-                    if d and d.content:
-                        text.append(d.content)
-                        emit({"type": "text", "delta": d.content})
-                    for tc in (d.tool_calls or []) if d else []:
-                        slot = calls.setdefault(tc.index, {"id": "", "name": "", "args": ""})
-                        slot["id"] = tc.id or slot["id"]
-                        if tc.function:
-                            slot["name"] += tc.function.name or ""
-                            slot["args"] += tc.function.arguments or ""
-                    finish = ch.finish_reason or finish
+                with stream:
+                    for chunk in stream:
+                        session.check()
+                        if not chunk.choices:
+                            continue
+                        ch = chunk.choices[0]
+                        d = ch.delta
+                        if d and d.content:
+                            text.append(d.content)
+                            emit({"type": "text", "delta": d.content})
+                        for tc in (d.tool_calls or []) if d else []:
+                            slot = calls.setdefault(tc.index, {"id": "", "name": "", "args": ""})
+                            slot["id"] = tc.id or slot["id"]
+                            if tc.function:
+                                slot["name"] += tc.function.name or ""
+                                slot["args"] += tc.function.arguments or ""
+                        finish = ch.finish_reason or finish
             else:
                 response = client.chat.completions.create(model=model, messages=msgs, tools=tools,
                                                           tool_choice="auto", stream=False)
@@ -67,14 +70,22 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
                 for index, tc in enumerate(ch.message.tool_calls or []):
                     if tc.type == "function":
                         calls[index] = {"id": tc.id, "name": tc.function.name, "args": tc.function.arguments}
+        except openai.APITimeoutError:
+            session.check()
+            if msgs and msgs[-1]["role"] == "user" and msgs[-1].get("content") == turn_text:
+                msgs.pop()
+            emit({"type": "error", "message": "Модель не ответила вовремя. Применённые изменения сохранены."})
+            emit({"type": "done", "stop_reason": "error"})
+            return
         except openai.APIConnectionError:
-            if msgs and msgs[-1]["role"] == "user":
+            session.check()
+            if msgs and msgs[-1]["role"] == "user" and msgs[-1].get("content") == turn_text:
                 msgs.pop()
             emit({"type": "error", "message": f"cannot reach {base_url or 'the API'} (connection failed or timed out)"})
             emit({"type": "done", "stop_reason": "error"})
             return
         except openai.APIStatusError as e:
-            if msgs and msgs[-1]["role"] == "user":
+            if msgs and msgs[-1]["role"] == "user" and msgs[-1].get("content") == turn_text:
                 msgs.pop()
             message = (
                 status_message(e.status_code) if status_message else
@@ -85,6 +96,8 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
             emit({"type": "done", "stop_reason": "error"})
             return
 
+        session.check()
+        emit({"type": "model_ready"})
         assistant = {"role": "assistant", "content": "".join(text) or None}
         if calls:
             assistant["tool_calls"] = [{"id": c["id"] or f"call_{i}", "type": "function",
@@ -108,6 +121,7 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
             if td is None:
                 content, ok, summary = f"unknown tool {name}", False, "unknown tool"
             else:
+                session.check()
                 out = run_tool(td, args)
                 content, ok, summary = out.text, out.ok, out.summary
                 if out.png:

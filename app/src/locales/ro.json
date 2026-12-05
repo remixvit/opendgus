@@ -365,6 +365,7 @@
     "sendFailed": "Motorul AI nu răspunde: {{error}}",
     "thinking": "Raționament",
     "thinkingLive": "Se gândește…",
+    "waitingForModel": "Se așteaptă răspunsul modelului…",
     "working": "Lucrează…",
     "you": "Dvs.",
     "try": "Încercați",
