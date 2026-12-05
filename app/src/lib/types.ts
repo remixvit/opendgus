@@ -47,6 +47,7 @@ export interface Variable {
   vp: number | null;
   init: number | string;
   length: number;
+  text_encoding?: "utf-16-be" | null;
   decimals: number;
   doc: string;
 }

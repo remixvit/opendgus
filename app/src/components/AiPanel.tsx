@@ -3,7 +3,7 @@ import { Fragment, ReactNode, useEffect, useLayoutEffect, useRef, useState } fro
 import { useTranslation } from "react-i18next";
 import { currentProvider, useAi } from "../aiStore";
 import { ChatItem, inputPreview } from "../lib/aiChat";
-import { baseUrlFor, EFFORTS, formatPrice, missingSetting, ModelInfo, modelFor, usesBaseUrl, usesEffort, withBaseUrl, withModel } from "../lib/aiSettings";
+import { baseUrlFor, EFFORTS, formatPrice, missingSetting, ModelInfo, modelFor, modelsFor, usesBaseUrl, usesEffort, withBaseUrl, withModel, withYandexFolder } from "../lib/aiSettings";
 import { useStore } from "../store";
 import { Icon } from "./Icons";
 import { SearchSelect } from "./SearchSelect";
@@ -61,7 +61,7 @@ function AiSettingsForm() {
   const s = ai.settings;
   const model = modelFor(s, prov);
   const key = ai.keys[prov.id];
-  const fetched = ai.modelLists[prov.id]?.models;
+  const fetched = modelsFor(ai.modelLists, s, prov.id);
   // live list from the provider's API, else the built-in suggestions
   const list: ModelInfo[] = fetched?.length ? fetched : (prov.models ?? []).map((id) => ({ id, name: id }));
   const options = list.map((m) => {
@@ -71,7 +71,9 @@ function AiSettingsForm() {
   });
   const loading = !!ai.modelsLoading[prov.id];
   const modelsError = ai.modelsError[prov.id];
-  const canFetch = !prov.needs_key || !!key;
+  const missingFolder = prov.id === "yandex" && !s.yandexFolderId;
+  const canFetch = (!prov.needs_key || !!key) && !missingFolder;
+  const fetchHint = missingFolder ? t("ai.yandexFolderNeeded") : t("ai.modelsNeedKey");
 
   const saveKey = async () => {
     await ai.setApiKey(prov.id, keyDraft);
@@ -83,10 +85,20 @@ function AiSettingsForm() {
     <div className="ai-settings">
       <label className="field">
         <span>{t("ai.provider")}</span>
-        <select value={prov.id} onChange={(e) => { ai.updateSettings({ ...s, provider: e.target.value as typeof s.provider }); setReplacing(false); }}>
+        <select value={prov.id} onChange={(e) => { ai.updateSettings({ ...s, provider: e.target.value as typeof s.provider }); setReplacing(false); setKeyDraft(""); }}>
           {ai.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </label>
+      {prov.id === "yandex" && (
+        <label className="field">
+          <span>{t("ai.yandexFolder")}</span>
+          <input className="mono" defaultValue={s.yandexFolderId ?? ""} spellCheck={false} maxLength={64}
+            placeholder={t("ai.yandexFolderPlaceholder")}
+            onBlur={(e) => ai.updateSettings(withYandexFolder(ai.settings, e.target.value))}
+            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+          <span className="muted small">{t("ai.yandexTextMode")}</span>
+        </label>
+      )}
       <div className="field">
         <span className="row gap">
           <span className="grow">{t("ai.model")}</span>
@@ -99,13 +111,13 @@ function AiSettingsForm() {
               customLabel={(v) => t("ai.modelUse", { model: v })}
               onChange={(v) => ai.updateSettings(withModel(s, prov.id, v))} />
           </div>
-          <button className="icon-btn" title={canFetch ? t("ai.modelsReload") : t("ai.modelsNeedKey")} disabled={!canFetch || loading}
+          <button className="icon-btn" title={canFetch ? t("ai.modelsReload") : fetchHint} disabled={!canFetch || loading}
             onClick={() => void ai.fetchModels(prov.id)}>
             {loading ? <span className="mini-spin" /> : <Icon name="refresh" />}
           </button>
         </div>
         {modelsError && <span className="small error-text">{t("ai.modelsError", { error: modelsError })}</span>}
-        {!fetched && !modelsError && !loading && <span className="muted small">{canFetch ? t("ai.modelsHint") : t("ai.modelsNeedKey")}</span>}
+        {!fetched && !modelsError && !loading && <span className="muted small">{canFetch ? t("ai.modelsHint") : fetchHint}</span>}
       </div>
       {prov.needs_key && (
         <div className="field">
@@ -299,9 +311,9 @@ function Composer({ missing }: { missing: string | null }) {
 
   return (
     <div className="ai-compose">
-      {missing === "key" && prov && (
+      {(missing === "key" || missing === "folder") && prov && (
         <div className="ai-needs">
-          <Icon name="key" size={14} /> <span className="grow">{t("ai.needsKey", { provider: prov.name })}</span>
+          <Icon name="key" size={14} /> <span className="grow">{missing === "folder" ? t("ai.yandexFolderNeeded") : t("ai.needsKey", { provider: prov.name })}</span>
           <button className="btn sm" onClick={() => ai.setSettingsOpen(true)}>{t("ai.setup")}</button>
         </div>
       )}

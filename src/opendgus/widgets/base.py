@@ -24,6 +24,7 @@ class Record:
     spec: str                       # opendgus.formats.spec registry key
     values: dict[str, Any]
     kind: str = ""                  # filled by the compiler from the spec
+    unicode_font: tuple[int, int] | None = None  # generated native matrix bank (cell width, cell height)
 
 
 @dataclass

@@ -6,7 +6,7 @@ vision-capable models can look at it (text-only models simply ignore it)."""
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Callable, Optional
 
 import openai
 
@@ -16,45 +16,73 @@ OLLAMA_URL = "http://localhost:11434/v1"
 
 
 def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[str] = None,
-         model: str = "gpt-4.1", base_url: Optional[str] = None, send_images: bool = True) -> None:
-    client = openai.OpenAI(api_key=api_key or "not-needed", base_url=base_url or None)
+         model: str = "gpt-4.1", base_url: Optional[str] = None, send_images: bool = True,
+         client: Optional[openai.OpenAI] = None, streaming: bool = True, system_note: str = "",
+         status_message: Optional[Callable[[int], str]] = None) -> None:
+    if client is None:
+        client = openai.OpenAI(api_key=api_key or "not-needed", base_url=base_url or None)
     tds = {t.name: t for t in tool_defs()}
     tools = [{"type": "function", "function": {"name": t.name, "description": t.description[:1000],
                                                "parameters": t.schema}} for t in tds.values()]
     msgs = session.history
     if not msgs:
-        msgs.append({"role": "system", "content": system_prompt()})
+        system = system_prompt()
+        if system_note:
+            system += "\n\n" + system_note
+        msgs.append({"role": "system", "content": system})
     msgs.append({"role": "user", "content": project_context() + "\n\n" + user_text})
 
     for _ in range(MAX_TOOL_ROUNDS):
         text, calls = [], {}
         try:
-            stream = client.chat.completions.create(model=model, messages=msgs, tools=tools, stream=True)
             finish = None
-            for chunk in stream:
+            session.check()
+            if streaming:
+                stream = client.chat.completions.create(model=model, messages=msgs, tools=tools, stream=True)
+                for chunk in stream:
+                    session.check()
+                    if not chunk.choices:
+                        continue
+                    ch = chunk.choices[0]
+                    d = ch.delta
+                    if d and d.content:
+                        text.append(d.content)
+                        emit({"type": "text", "delta": d.content})
+                    for tc in (d.tool_calls or []) if d else []:
+                        slot = calls.setdefault(tc.index, {"id": "", "name": "", "args": ""})
+                        slot["id"] = tc.id or slot["id"]
+                        if tc.function:
+                            slot["name"] += tc.function.name or ""
+                            slot["args"] += tc.function.arguments or ""
+                    finish = ch.finish_reason or finish
+            else:
+                response = client.chat.completions.create(model=model, messages=msgs, tools=tools,
+                                                          tool_choice="auto", stream=False)
                 session.check()
-                if not chunk.choices:
-                    continue
-                ch = chunk.choices[0]
-                d = ch.delta
-                if d and d.content:
-                    text.append(d.content)
-                    emit({"type": "text", "delta": d.content})
-                for tc in (d.tool_calls or []) if d else []:
-                    slot = calls.setdefault(tc.index, {"id": "", "name": "", "args": ""})
-                    slot["id"] = tc.id or slot["id"]
-                    if tc.function:
-                        slot["name"] += tc.function.name or ""
-                        slot["args"] += tc.function.arguments or ""
-                finish = ch.finish_reason or finish
-        except openai.AuthenticationError:
-            emit({"type": "error", "message": "API key missing or invalid (Settings > AI)"})
-            return
+                ch = response.choices[0]
+                finish = ch.finish_reason
+                if ch.message.content:
+                    text.append(ch.message.content)
+                    emit({"type": "text", "delta": ch.message.content})
+                for index, tc in enumerate(ch.message.tool_calls or []):
+                    if tc.type == "function":
+                        calls[index] = {"id": tc.id, "name": tc.function.name, "args": tc.function.arguments}
         except openai.APIConnectionError:
-            emit({"type": "error", "message": f"cannot reach {base_url or 'the API'} (is the server running?)"})
+            if msgs and msgs[-1]["role"] == "user":
+                msgs.pop()
+            emit({"type": "error", "message": f"cannot reach {base_url or 'the API'} (connection failed or timed out)"})
+            emit({"type": "done", "stop_reason": "error"})
             return
         except openai.APIStatusError as e:
-            emit({"type": "error", "message": f"API error {e.status_code}: {e.message}"})
+            if msgs and msgs[-1]["role"] == "user":
+                msgs.pop()
+            message = (
+                status_message(e.status_code) if status_message else
+                "API key missing or invalid (Settings > AI)" if isinstance(e, openai.AuthenticationError) else
+                f"API error {e.status_code}: {e.message}"
+            )
+            emit({"type": "error", "message": message})
+            emit({"type": "done", "stop_reason": "error"})
             return
 
         assistant = {"role": "assistant", "content": "".join(text) or None}

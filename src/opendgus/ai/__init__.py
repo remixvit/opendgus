@@ -8,7 +8,7 @@ from .agent import Cancelled, ChatSession, Emit
 
 def run(session: ChatSession, user_text: str, emit: Emit, *, provider: str = "anthropic",
         api_key: Optional[str] = None, model: Optional[str] = None, base_url: Optional[str] = None,
-        effort: str = "medium") -> None:
+        effort: str = "medium", folder_id: Optional[str] = None) -> None:
     """Run one user turn with the selected provider, streaming events through `emit`."""
     if not session.lock.acquire(blocking=False):
         emit({"type": "error", "message": "a reply is still running; stop it first"})
@@ -30,6 +30,9 @@ def run(session: ChatSession, user_text: str, emit: Emit, *, provider: str = "an
             from .models import OPENROUTER_URL
             P.chat(session, user_text, emit, api_key=api_key, model=model or "anthropic/claude-sonnet-5.5",
                    base_url=base_url or OPENROUTER_URL)
+        elif provider == "yandex":
+            from . import yandex_provider as P
+            P.chat(session, user_text, emit, api_key=api_key, model=model, folder_id=folder_id)
         elif provider == "ollama":
             from . import openai_provider as P
             P.ollama_chat(session, user_text, emit, model=model or "qwen2.5:14b", base_url=base_url)
@@ -42,7 +45,8 @@ def run(session: ChatSession, user_text: str, emit: Emit, *, provider: str = "an
             h.pop()
         emit({"type": "done", "stop_reason": "cancelled"})
     except Exception as e:  # never kill the server thread; report to the chat panel
-        emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
+        message = "Yandex AI Studio returned an unexpected response." if provider == "yandex" else f"{type(e).__name__}: {e}"
+        emit({"type": "error", "message": message})
         emit({"type": "done", "stop_reason": "error"})
     finally:
         session.lock.release()
@@ -65,6 +69,8 @@ PROVIDERS = [
      "base_url_hint": "https://api.openai.com/v1 (or LM Studio, vLLM...)"},
     {"id": "openrouter", "name": "OpenRouter", "default_model": "anthropic/claude-sonnet-5.5", "needs_key": True,
      "base_url_hint": "https://openrouter.ai/api/v1"},
+    {"id": "yandex", "name": "Yandex AI Studio", "default_model": "aliceai-llm-flash", "needs_key": True,
+     "models": ["aliceai-llm-flash", "aliceai-llm", "yandexgpt-5.1"]},
     {"id": "ollama", "name": "Ollama (local)", "default_model": "qwen2.5:14b", "needs_key": False,
      "base_url_hint": "http://localhost:11434/v1"},
 ]

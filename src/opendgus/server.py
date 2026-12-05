@@ -198,11 +198,12 @@ def create_app(token: str = TOKEN) -> FastAPI:
 
     @app.post("/api/ai/models")
     def ai_models(body: dict = Body(default_factory=dict)):
-        """{"provider", "api_key", "base_url"} -> the provider's live model list (with prices when reported)."""
+        """{"provider", "api_key", "base_url", "folder_id"} -> the provider's live model list."""
         from .ai.models import ModelListError, list_models
         try:
             return {"ok": True, "models": list_models(str(body.get("provider", "")), body.get("api_key") or None,
-                                                       body.get("base_url") or None)}
+                                                       body.get("base_url") or None,
+                                                       folder_id=body.get("folder_id"))}
         except ModelListError as e:
             return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
@@ -232,7 +233,7 @@ def create_app(token: str = TOKEN) -> FastAPI:
             def work():
                 AI.run(session, str(msg.get("text", "")), emit, provider=msg.get("provider", "anthropic"),
                        api_key=msg.get("api_key"), model=msg.get("model"), base_url=msg.get("base_url"),
-                       effort=msg.get("effort", "medium"))
+                       effort=msg.get("effort", "medium"), folder_id=msg.get("folder_id"))
                 loop.call_soon_threadsafe(queue.put_nowait, None)
 
             fut = loop.run_in_executor(None, work)

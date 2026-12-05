@@ -5,7 +5,7 @@ import i18n from "./i18n";
 import { addUserMessage, AiEvent, applyEvent, ChatState, emptyChat, parseEvent, stopTurn } from "./lib/aiChat";
 import {
   AiProvider, AiSettings, baseUrlFor, chatRequest, DEFAULT_SETTINGS, ModelLists, MODELS_KEY, normalizeModelLists,
-  normalizeSettings, ProviderId, secretName, SETTINGS_KEY,
+  missingSetting, modelsFor, normalizeSettings, ProviderId, secretName, SETTINGS_KEY,
 } from "./lib/aiSettings";
 import { bridge } from "./lib/api";
 import { useStore } from "./store";
@@ -119,10 +119,11 @@ export const useAi = create<AiState>((set, get) => {
         keyPersisted[p.id] = encrypted;
       }
       const prov = providers.find((p) => p.id === settings.provider) ?? providers[0];
-      const missingKey = !!prov && prov.needs_key && !keys[prov.id];
-      set({ loaded: true, providers, settings, keys, keyPersisted, modelLists: normalizeModelLists(rawLists),
-        settingsOpen: missingKey && useStore.getState().smokeAiDemo === null });
-      if (prov && !get().modelLists[prov.id] && (!prov.needs_key || keys[prov.id])) void get().fetchModels(prov.id);
+      const missing = prov ? missingSetting(settings, prov, keys[prov.id] ?? null) : null;
+      const modelLists = normalizeModelLists(rawLists);
+      set({ loaded: true, providers, settings, keys, keyPersisted, modelLists,
+        settingsOpen: !!missing && useStore.getState().smokeAiDemo === null });
+      if (prov && !missing && !modelsFor(modelLists, settings, prov.id)) void get().fetchModels(prov.id);
     },
 
     updateSettings(s) {
@@ -133,7 +134,9 @@ export const useAi = create<AiState>((set, get) => {
       const p = s.provider;
       const prov = get().providers.find((x) => x.id === p);
       const urlChanged = (before.baseUrls[p] ?? "") !== (s.baseUrls[p] ?? "");
-      if (prov && (urlChanged || (p !== before.provider && !get().modelLists[p])) && (!prov.needs_key || get().keys[p]))
+      const folderChanged = p === "yandex" && before.yandexFolderId !== s.yandexFolderId;
+      if (folderChanged) set((state) => ({ modelsError: { ...state.modelsError, yandex: null } }));
+      if (prov && (urlChanged || folderChanged || (p !== before.provider && !modelsFor(get().modelLists, s, p))))
         void get().fetchModels(p);
     },
 
@@ -142,16 +145,22 @@ export const useAi = create<AiState>((set, get) => {
       const api = useStore.getState().api;
       const prov = st.providers.find((x) => x.id === p);
       if (!api || !prov || st.modelsLoading[p] || useStore.getState().smokeAiDemo !== null) return;
+      const key = prov.needs_key ? st.keys[p] ?? null : null;
+      const folderId = p === "yandex" ? st.settings.yandexFolderId : undefined;
+      if ((prov.needs_key && !key) || (p === "yandex" && !folderId)) return;
+      const stale = () => p === "yandex" && (get().settings.yandexFolderId !== folderId || get().keys[p] !== key);
       set((s) => ({ modelsLoading: { ...s.modelsLoading, [p]: true }, modelsError: { ...s.modelsError, [p]: null } }));
       try {
-        const models = await api.aiModels(p, prov.needs_key ? st.keys[p] ?? null : null, baseUrlFor(st.settings, prov) || null);
-        const modelLists = { ...get().modelLists, [p]: { models, fetched: new Date().toISOString() } };
+        const models = await api.aiModels(p, key, baseUrlFor(st.settings, prov) || null, folderId);
+        if (stale()) return;
+        const modelLists = { ...get().modelLists, [p]: { models, fetched: new Date().toISOString(), ...(folderId ? { folderId } : {}) } };
         set({ modelLists });
         void bridge.settingsSet(MODELS_KEY, modelLists);
       } catch (e) {
-        set((s) => ({ modelsError: { ...s.modelsError, [p]: (e as Error).message } }));
+        if (!stale()) set((s) => ({ modelsError: { ...s.modelsError, [p]: (e as Error).message } }));
       } finally {
         set((s) => ({ modelsLoading: { ...s.modelsLoading, [p]: false } }));
+        if (stale()) void get().fetchModels(p);
       }
     },
 
@@ -176,7 +185,7 @@ export const useAi = create<AiState>((set, get) => {
       const msg = text.trim();
       const st = get();
       const prov = currentProvider(st);
-      if (!msg || st.chat.running || !prov) return;
+      if (!msg || st.chat.running || !prov || missingSetting(st.settings, prov, st.keys[prov.id] ?? null)) return;
       const req = JSON.stringify(chatRequest(st.settings, prov, st.keys[prov.id] ?? null, st.session, msg));
       set((s) => ({ chat: addUserMessage(s.chat, msg) }));
       // make sure the agent sees the latest local edits

@@ -187,10 +187,10 @@ export class Api {
   }
 
   /** Live model list of a provider (with prices when it reports them, e.g. OpenRouter). */
-  async aiModels(provider: ProviderId, apiKey: string | null, baseUrl: string | null) {
+  async aiModels(provider: ProviderId, apiKey: string | null, baseUrl: string | null, folderId?: string) {
     const r = await this.req<{ models: ModelInfo[] }>("/api/ai/models", {
       method: "POST",
-      body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl }),
+      body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl, folder_id: folderId }),
     });
     return r.models;
   }

@@ -362,6 +362,10 @@
     "vpBuilt": "VP address from the last build"
   },
   "ai": {
+    "yandexFolder": "Yandex Cloud folder ID",
+    "yandexFolderPlaceholder": "Enter the folder ID",
+    "yandexFolderNeeded": "Enter the Yandex Cloud folder ID in AI settings.",
+    "yandexTextMode": "Choose a model with function calling. This connection uses text; rendered images stay in OpenDGUS.",
     "title": "AI designer",
     "intro": "Describe what you want. The AI edits this project and you watch the canvas change live.",
     "placeholder": "Ask for a change… (Enter to send, Shift+Enter for a new line)",

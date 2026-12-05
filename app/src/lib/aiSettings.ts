@@ -2,7 +2,7 @@
 // folder) and the request payload for /ws/ai. API keys are NOT part of these settings: they live encrypted in the
 // main process (safeStorage) under secretName(provider).
 
-export type ProviderId = "anthropic" | "openai" | "openrouter" | "ollama";
+export type ProviderId = "anthropic" | "openai" | "openrouter" | "ollama" | "yandex";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -28,18 +28,22 @@ export interface ModelInfo {
 }
 
 /** Model lists fetched from the providers, remembered between runs (settings key MODELS_KEY). */
-export type ModelLists = Partial<Record<ProviderId, { models: ModelInfo[]; fetched: string }>>;
+export type ModelLists = Partial<Record<ProviderId, { models: ModelInfo[]; fetched: string; folderId?: string }>>;
 export const MODELS_KEY = "ai.models";
 
 export function normalizeModelLists(raw: unknown): ModelLists {
   const out: ModelLists = {};
   if (!raw || typeof raw !== "object") return out;
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    const models = (v as { models?: unknown })?.models;
+    const entry = v as { models?: unknown; fetched?: unknown; folderId?: unknown };
+    const models = entry?.models;
     if (!isProvider(k) || !Array.isArray(models)) continue;
+    const folderId = k === "yandex" ? normalizeFolderId(entry.folderId) : undefined;
+    if (k === "yandex" && !folderId) continue;
     out[k] = {
       models: models.filter((m): m is ModelInfo => !!m && typeof m === "object" && typeof (m as ModelInfo).id === "string"),
-      fetched: String((v as { fetched?: unknown }).fetched ?? ""),
+      fetched: String(entry.fetched ?? ""),
+      ...(folderId ? { folderId } : {}),
     };
   }
   return out;
@@ -60,12 +64,24 @@ export interface AiSettings {
   /** base URL per provider (openai / ollama) */
   baseUrls: Partial<Record<ProviderId, string>>;
   effort: Effort;
+  /** The cloud folder owning Yandex AI Studio resources. This is not an API key. */
+  yandexFolderId?: string;
 }
 
 export const DEFAULT_SETTINGS: AiSettings = { provider: "anthropic", models: {}, baseUrls: {}, effort: "medium" };
 
-const PROVIDER_IDS: ProviderId[] = ["anthropic", "openai", "openrouter", "ollama"];
+const PROVIDER_IDS: ProviderId[] = ["anthropic", "openai", "openrouter", "ollama", "yandex"];
 const isProvider = (v: unknown): v is ProviderId => typeof v === "string" && (PROVIDER_IDS as string[]).includes(v);
+
+function normalizeFolderId(v: unknown): string | undefined {
+  const id = typeof v === "string" ? v.trim() : "";
+  return /^[a-zA-Z0-9]{1,64}$/.test(id) ? id : undefined;
+}
+
+export function modelsFor(lists: ModelLists, s: AiSettings, p: ProviderId) {
+  const entry = lists[p];
+  return p === "yandex" && entry?.folderId !== s.yandexFolderId ? undefined : entry?.models;
+}
 
 function cleanMap(v: unknown): Partial<Record<ProviderId, string>> {
   const out: Partial<Record<ProviderId, string>> = {};
@@ -78,8 +94,10 @@ function cleanMap(v: unknown): Partial<Record<ProviderId, string>> {
 /** Accepts whatever was stored (possibly from an older version or hand-edited) and returns valid settings. */
 export function normalizeSettings(raw: unknown): AiSettings {
   const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const folderId = normalizeFolderId(r.yandexFolderId);
   return {
     provider: isProvider(r.provider) ? r.provider : DEFAULT_SETTINGS.provider,
+    ...(folderId ? { yandexFolderId: folderId } : {}),
     models: cleanMap(r.models),
     baseUrls: cleanMap(r.baseUrls),
     effort: typeof r.effort === "string" && (EFFORTS as string[]).includes(r.effort) ? (r.effort as Effort) : DEFAULT_SETTINGS.effort,
@@ -115,10 +133,20 @@ export function withBaseUrl(s: AiSettings, p: ProviderId, url: string): AiSettin
   return { ...s, baseUrls: { ...s.baseUrls, [p]: url.trim() } };
 }
 
+/** Commit a folder change without pointing at a previously selected model URI in the old folder. */
+export function withYandexFolder(s: AiSettings, value: string): AiSettings {
+  const yandexFolderId = normalizeFolderId(value);
+  if (yandexFolderId === s.yandexFolderId) return s;
+  const model = s.models.yandex;
+  const keep = !model?.startsWith("gpt://") || model.startsWith(`gpt://${yandexFolderId}/`);
+  return { ...s, yandexFolderId, models: keep ? s.models : { ...s.models, yandex: undefined } };
+}
+
 /** What is still missing before a chat can be sent (null = ready). */
-export function missingSetting(s: AiSettings, p: AiProvider | undefined, apiKey: string | null): "provider" | "key" | "model" | null {
+export function missingSetting(s: AiSettings, p: AiProvider | undefined, apiKey: string | null): "provider" | "key" | "model" | "folder" | null {
   if (!p) return "provider";
   if (p.needs_key && !apiKey) return "key";
+  if (p.id === "yandex" && !s.yandexFolderId) return "folder";
   if (!modelFor(s, p)) return "model";
   return null;
 }
@@ -131,6 +159,7 @@ export interface ChatRequest {
   api_key: string | null;
   model: string;
   base_url: string | null;
+  folder_id?: string;
   effort: Effort;
 }
 
@@ -143,6 +172,7 @@ export function chatRequest(s: AiSettings, p: AiProvider, apiKey: string | null,
     api_key: p.needs_key ? apiKey : null,
     model: modelFor(s, p),
     base_url: baseUrlFor(s, p) || null,
+    ...(p.id === "yandex" && s.yandexFolderId ? { folder_id: s.yandexFolderId } : {}),
     effort: s.effort,
   };
 }

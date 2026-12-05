@@ -3,7 +3,10 @@ See docs/re/03-assets-icl-fonts.md."""
 from __future__ import annotations
 
 import struct
-from typing import Dict, Iterable, List, Tuple
+from functools import lru_cache
+from typing import Dict, Iterable, List, Optional, Tuple
+
+from .text_vp import CYRILLIC_GLYPHS
 
 # ---------------------------------------------------------------------------
 # Matrix (1-bit) fonts: HZK / DZK / BIN.  Glyph = ceil(w/8)*h bytes, row-major, MSB = leftmost pixel,
@@ -94,6 +97,72 @@ def build_ascii0(font_path: str, sizes=range(4, 65), threshold: int = 1) -> byte
         out += build_matrix_font(font_path, w, 2 * w, ENC_8BIT, [chr(c) for c in range(128)],
                                  size=w, threshold=threshold).ljust(128 * glyph_bytes(w, 2 * w), b'\0')
     return bytes(out)
+
+
+@lru_cache(maxsize=16)
+def build_cyrillic_font(font_path: str, w: int, h: int) -> bytes:
+    """Headerless Unicode mode-5 matrix. Glyphs use their actual UTF-16 code-unit indices."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    if w < 4 or h < 8 or h % 2:
+        raise ValueError("Cyrillic font cells need width >= 4 and an even height >= 8")
+    chars = sorted(CYRILLIC_GLYPHS)
+    for size in range(min(h, 2 * w), 0, -1):
+        font = ImageFont.truetype(font_path, size)
+        bounds = {ch: font.getbbox(ch, anchor="ls") for ch in chars}
+        top, bottom = min(b[1] for b in bounds.values()), max(b[3] for b in bounds.values())
+        if bottom - top <= h and max(b[2] - b[0] for b in bounds.values()) <= w:
+            break
+    baseline = (h - (bottom - top)) // 2 - top
+    n = glyph_bytes(w, h)
+    # Include every slot through the last supported glyph; missing indices are blank, not packed.
+    out = bytearray((ord(chars[-1]) + 1) * n)
+    missing = bytes(font.getmask("\uffff"))
+    for ch in chars:
+        if ch.isspace() or ch == "\xad":
+            continue
+        if bytes(font.getmask(ch)) == missing:
+            raise ValueError(f"bundled font lacks glyph {ch!r}")
+        left, _, right, _ = bounds[ch]
+        im = Image.new("L", (w, h))
+        ImageDraw.Draw(im).text(((w - (right - left)) // 2 - left, baseline), ch, font=font,
+                                fill=255, anchor="ls")
+        px = im.load()
+        i = ord(ch) * n
+        out[i:i + n] = pack_bitmap([[px[x, y] >= 128 for x in range(w)] for y in range(h)], w, h)
+    return bytes(out)
+
+
+def glyph_mask(lib: bytes, codepoint: int, w: int, h: int):
+    """Pillow mask for previewing the actual emitted bitmap rather than substituting a desktop font."""
+    from PIL import Image
+
+    im = Image.new("L", (w, h))
+    im.putdata([255 * pixel for row in read_glyph(lib, codepoint, w, h) for pixel in row])
+    return im
+
+
+
+def paint_cyrillic_text(image, text: str, data: bytes, box, cell, color, align: int = 0) -> None:
+    """Preview the fixed-cell bitmap bank, with line breaks, wrapping and alignment."""
+    x, y, w, h = box
+    cw, ch = cell
+    if cw <= 0 or ch <= 0 or w <= 0 or h < ch:
+        return
+    tile = image.crop((x, y, x + w, y + h))
+    cols = max(1, w // cw)
+    lines = (part for line in text.split("\n") for part in
+             ([line[i:i + cols] for i in range(0, len(line), cols)] or [""]))
+    for i, line in enumerate(lines):
+        if (i + 1) * ch > h:
+            break
+        unused = w - len(line) * cw
+        start = unused if align == 1 else unused // 2 if align == 2 else 0
+        for j, char in enumerate(line):
+            mask = glyph_mask(data, ord(char), cw, ch)
+            left, top = max(0, start) + j * cw, i * ch
+            tile.paste(color, (left, top, left + cw, top + ch), mask)
+    image.paste(tile, (x, y))
 
 
 # ---------------------------------------------------------------------------

@@ -122,6 +122,7 @@ class ChatSession:
     history: list = field(default_factory=list)
     cancel: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    yandex_scope: Optional[str] = None
 
     def check(self) -> None:
         if self.cancel.is_set():

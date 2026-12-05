@@ -167,7 +167,8 @@ export function reorderItem(project: Project, id: string, dir: 1 | -1 | "front" 
 }
 
 const WORDS: Record<string, number> = { int16: 1, uint16: 1, int32: 2, uint32: 2, bits: 1 };
-export const varWords = (v: Variable) => (v.type === "text" ? Math.floor((v.length + 1) / 2) : WORDS[v.type] ?? 1);
+export const varWords = (v: Variable) =>
+  v.type === "text" ? (v.text_encoding === "utf-16-be" ? v.length : Math.floor((v.length + 1) / 2)) : WORDS[v.type] ?? 1;
 
 /** Same algorithm as Project.allocate_vps (fixed VPs kept, others packed upward from 0x5000). */
 export function allocateVps(vars: Variable[], start = 0x5000): Record<string, number> {

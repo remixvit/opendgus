@@ -38,11 +38,17 @@ class LiveText(Widget):
         var = ctx.var_of(c)
         if var.type != "text":
             raise ValueError("live_text needs a text variable")
-        return [Record("text_display", dict(vp=ctx.require_var(c), x=c.x, y=c.y, x1=c.x, y1=c.y,
-                                            x2=c.x+c.w, y2=c.y+c.h, text_len=var.length,
-                                            font_x=p.font_x, font_y=p.font_y,
-                                            h_align={"left": 0, "right": 1, "center": 2}[p.align],
-                                            color=_rgb565(ctx, p.color)))]
+        vals = dict(vp=ctx.require_var(c), x=c.x, y=c.y, x1=c.x, y1=c.y,
+                    x2=c.x+c.w, y2=c.y+c.h, text_len=var.length,
+                    font_x=p.font_x, font_y=p.font_y,
+                    h_align={"left": 0, "right": 1, "center": 2}[p.align],
+                    color=_rgb565(ctx, p.color))
+        if not var.is_unicode_text:
+            return [Record("text_display", vals)]
+        if p.font_y % 2:
+            raise ValueError("Cyrillic font height must be even (DGUS matrix requirement)")
+        vals.update(text_len=var.length * 2, encode_mode=5, spacing_flag=True)
+        return [Record("text_display", vals, unicode_font=(p.font_x, p.font_y))]
 
 
 class ClockProps(Props):

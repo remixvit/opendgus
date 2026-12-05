@@ -585,7 +585,7 @@ def emulator_start(page: int = 0, scale: float = 0.5) -> ToolImage:
 def _emu_vars(dev) -> dict:
     out = {}
     for v in SESSION.load().variables:
-        if v.type != "text":
+        if v.type != "text" or v.is_unicode_text:
             try:
                 out[v.name] = dev.var(v.name)
             except Exception:
@@ -605,8 +605,8 @@ def emulator_tap(x: int, y: int, hold_ms: int = 0, scale: float = 0.5) -> ToolIm
                                             default=str))
 
 
-def emulator_set_variable(name: str, value: int, scale: float = 0.5) -> ToolImage:
-    """Set a variable in the emulator as the MCU would (e.g. a sensor value) and return a screenshot."""
+def emulator_set_variable(name: str, value: int | str, scale: float = 0.5) -> ToolImage:
+    """Set a numeric or Cyrillic live text variable as the MCU would and return a screenshot."""
     dev = _emu()
     dev.set_var(name, value)
     dev.tick(40)

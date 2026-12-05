@@ -53,7 +53,8 @@ def settings(project: Project) -> list[tuple[str, int, str]]:
 
 
 def _var_comment(v) -> str:
-    return f"{v.type}{', x10^-' + str(v.decimals) if v.decimals else ''}{', ' + v.doc if v.doc else ''}"
+    encoding = f", UTF-16BE, {v.length} words" if v.is_unicode_text else ""
+    return f"{v.type}{encoding}{', x10^-' + str(v.decimals) if v.decimals else ''}{', ' + v.doc if v.doc else ''}"
 
 
 def c_header(project: Project, vps: dict[str, int]) -> str:

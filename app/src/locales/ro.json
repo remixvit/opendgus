@@ -348,6 +348,10 @@
     "vpBuilt": "Adresă VP din ultima compilare"
   },
   "ai": {
+    "yandexFolder": "ID-ul directorului Yandex Cloud",
+    "yandexFolderPlaceholder": "Introdu ID-ul directorului",
+    "yandexFolderNeeded": "Introdu ID-ul directorului Yandex Cloud în setările IA.",
+    "yandexTextMode": "Alege un model cu apeluri de funcții. Conexiunea folosește text; imaginile randate rămân în OpenDGUS.",
     "title": "Designer AI",
     "intro": "Descrieți ce doriți. AI-ul modifică acest proiect și vedeți schimbările live pe planșă.",
     "placeholder": "Cereți o modificare… (Enter trimite, Shift+Enter rând nou)",

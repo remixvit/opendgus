@@ -40,7 +40,9 @@ def parse(data: dict) -> list[dict]:
 
 
 def list_models(provider: str, api_key: Optional[str] = None, base_url: Optional[str] = None,
-                timeout: float = 15.0) -> list[dict]:
+                timeout: float = 15.0, *, folder_id: Optional[str] = None) -> list[dict]:
+    if provider == "yandex":
+        return _list_yandex_models(api_key, folder_id, timeout)
     if provider == "anthropic":
         url = (base_url or ANTHROPIC_URL).rstrip("/") + "/v1/models?limit=1000"
         headers = {"x-api-key": api_key or "", "anthropic-version": "2023-06-01"}
@@ -60,3 +62,33 @@ def list_models(provider: str, api_key: Optional[str] = None, base_url: Optional
         return parse(r.json())
     except ValueError as e:
         raise ModelListError(f"{url}: not a JSON model list") from e
+
+
+def _list_yandex_models(api_key: Optional[str], folder_id: Optional[str], timeout: float) -> list[dict]:
+    from .yandex_provider import BASE_URL, YandexConfigError, validate_folder
+
+    try:
+        folder = validate_folder(folder_id)
+    except YandexConfigError as exc:
+        raise ModelListError(str(exc)) from exc
+    if not isinstance(api_key, str) or not api_key.strip():
+        raise ModelListError("Enter a Yandex AI Studio API key in AI settings.")
+    try:
+        response = httpx.get(BASE_URL + "/models", headers={"Authorization": f"Api-Key {api_key.strip()}",
+                                                           "x-project": folder},
+                             timeout=timeout, follow_redirects=False)
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (401, 403):
+            raise ModelListError("Model list access denied. Check the key and folder or enter the model manually.") from exc
+        raise ModelListError(f"Yandex AI Studio model list unavailable (HTTP {status}).") from exc
+    except httpx.HTTPError as exc:
+        raise ModelListError("Could not reach Yandex AI Studio to load models.") from exc
+    try:
+        models = parse(response.json())
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ModelListError("Yandex AI Studio did not return a model list.") from exc
+    prefix = f"gpt://{folder}/"
+    return [{**model, "name": model["name"].removeprefix(prefix)} for model in models
+            if model["id"].startswith(prefix)]
