@@ -455,6 +455,8 @@
     "uploading": "Se încarcă… poate dura un minut",
     "uploaded": "Încărcare terminată",
     "remaining": "mai sunt {{time}}",
+    "compareFiles": "Compară fișierele înainte de încărcare",
+    "compareFilesHint": "Citește imaginile și fonturile existente pentru a evita rescrierea. Poate dura mai mult.",
     "skipped": "Fișiere păstrate pe afișaj: {{files}}",
     "phase": {
       "check": "Se verifică fișierul: {{file}}",

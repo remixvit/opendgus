@@ -467,6 +467,8 @@
     "uploading": "Uploading… this can take a minute",
     "uploaded": "Upload finished",
     "remaining": "{{time}} left",
+    "compareFiles": "Compare files before upload",
+    "compareFilesHint": "Reads the current images and fonts to avoid rewriting identical files. Can take longer.",
     "skipped": "Already on the display (not rewritten): {{files}}",
     "phase": {
       "check": "Checking existing file: {{file}}",

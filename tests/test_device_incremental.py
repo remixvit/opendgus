@@ -42,8 +42,8 @@ def test_read_that_leaves_scratch_unchanged_does_not_match():
     assert not d.flash_matches(24, b"\xff" * 17)
 
 
-@pytest.mark.parametrize("readback_failure", [False, True])
-def test_uart_skips_only_verified_assets_and_reports_them(tmp_path, monkeypatch, readback_failure):
+@pytest.mark.parametrize("compare, readback_failure", [(True, False), (True, True), (False, False), (None, False)])
+def test_uart_skips_only_verified_assets_and_reports_them(tmp_path, monkeypatch, compare, readback_failure):
     ops = []
     directory = tmp_path / "DWIN_SET"
     directory.mkdir()
@@ -77,10 +77,16 @@ def test_uart_skips_only_verified_assets_and_reports_them(tmp_path, monkeypatch,
     monkeypatch.setattr(time, "sleep", lambda _: None)
 
     client = TestClient(create_app("test-token"), headers={"X-OpenDGUS-Token": "test-token"})
-    response = client.post("/api/tools/device_upload", json={"port": "TEST", "confirm": True})
+    args = {"port": "TEST", "confirm": True}
+    if compare is not None:
+        args["compare_files"] = compare
+    response = client.post("/api/tools/device_upload", json=args)
     assert response.status_code == 200, response.text
     result = response.json()["result"]
-    if readback_failure:
+    if not compare:
+        assert result["skipped"] == []
+        assert ops == ["pause", *[("write", s) for s in files.values()], "reset", "close"]
+    elif readback_failure:
         assert result["skipped"] == []
         assert ops == [("check", 27), "drain", "pause", *[("write", s) for s in files.values()], "reset", "close"]
     else:

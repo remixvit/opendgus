@@ -84,9 +84,8 @@ of frames the display would send on its UART.
 3. Edit it, or open the **AI** tab and describe what you want.
 4. Press **Run** to try it in the emulator.
 5. Connect the display's USB/UART adapter, press **Upload…**, pick the COM port, and flash it.
-   Editor uploads compare generated image libraries and fonts against the connected display before writing.
-   Matching assets are not rewritten; if read-back is unsupported, the editor uploads them normally.
-   Reading over UART also takes time, so this primarily reduces unnecessary flash writes.
+   Enable **Compare files before upload** to avoid rewriting matching images and fonts. This reads the
+   display over UART and can take longer. The option is off by default; the editor remembers your choice.
    No adapter? **Build** writes a `DWIN_SET` folder you can copy to a FAT32 microSD card.
 
 > [!NOTE]

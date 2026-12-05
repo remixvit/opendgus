@@ -833,9 +833,9 @@ def device_info(port: str, baud: int = 115200) -> dict:
 UPLOAD_PROGRESS: dict = {"phase": "idle"}
 
 
-def device_upload(port: str, confirm: bool = False, baud: int = 115200) -> dict:
+def device_upload(port: str, confirm: bool = False, baud: int = 115200, compare_files: bool = False) -> dict:
     """Build and upload the project to a display over UART (DWIN AllTool timing), then reset it.
-    Assets confirmed byte-identical on the connected display are not rewritten.
+    Set compare_files=True to read back assets first and skip byte-identical files; slower over UART.
     This overwrites the display's flash: only call with confirm=True after the user agreed."""
     if not confirm:
         raise ToolError("device_upload overwrites the display; ask the user, then call again with confirm=True")
@@ -861,7 +861,7 @@ def device_upload(port: str, confirm: bool = False, baud: int = 115200) -> dict:
         log, skipped = [], []
         try:
             to_write = []
-            can_read = True
+            can_read = compare_files
             for name, f, data in blobs:
                 # Verify assets against this screen, not against a prior upload to a possibly reused COM port.
                 # Do all reads before pausing the GUI so there are no long checks between flash writes.

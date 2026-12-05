@@ -180,6 +180,8 @@ function UploadBar({ p }: { p: UploadProgress | null }) {
   );
 }
 
+const COMPARE_DISPLAY_FILES_KEY = "device.compareFiles";
+
 export function DeviceDialog({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   const api = useStore((s) => s.api)!;
@@ -191,6 +193,7 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState<null | "test" | "upload">(null);
   const [err, setErr] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [compareFiles, setCompareFiles] = useState(false);
   const [result, setResult] = useState<{ uploaded: string[]; skipped?: string[]; note?: string } | null>(null);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
 
@@ -203,11 +206,15 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
   };
   useEffect(() => {
     let active = true;
-    void bridge.settingsGet(DEVICE_CONNECTION_KEY).catch(() => null).then((value) => {
+    void Promise.all([
+      bridge.settingsGet(DEVICE_CONNECTION_KEY).catch(() => null),
+      bridge.settingsGet(COMPARE_DISPLAY_FILES_KEY).catch(() => false),
+    ]).then(([value, compare]) => {
       if (!active) return;
       const saved = deviceConnection(value);
       if (saved.port) setPreferred(saved.port);
       if (saved.baud) setBaud(saved.baud);
+      setCompareFiles(compare === true);
       refresh();
     });
     return () => { active = false; };
@@ -234,7 +241,7 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
     }, 500);
     try {
       await useStore.getState().flushSave();
-      setResult(await api.tool("device_upload", { port, baud, confirm: true }));
+      setResult(await api.tool("device_upload", { port, baud, confirm: true, compare_files: compareFiles }));
       remember(port, baud);
       setConfirm(false);
     } catch (e) { setErr(errText(e)); }
@@ -284,6 +291,13 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
         <div className="danger-zone">
           <h4><Icon name="warning" /> {t("device.uploadTitle")}</h4>
           <p>{t("device.uploadWarning")}</p>
+          <label className="check" title={t("device.compareFilesHint")}>
+            <input type="checkbox" checked={compareFiles} disabled={ports === null || !!busy} onChange={(e) => {
+              const next = e.target.checked;
+              setCompareFiles(next);
+              void bridge.settingsSet(COMPARE_DISPLAY_FILES_KEY, next).catch(() => undefined);
+            }} /> {t("device.compareFiles")}
+          </label>
           <label className="check">
             <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> {t("device.confirm")}
           </label>
