@@ -76,3 +76,14 @@ BridgePanel and the bundled DGUS driver provide RTC sync, touch, Unicode labels 
 Use analog_clock with an authored page via set_screensaver(page=...), and ascii_keypad with
 masked input handled by the ESP. The built-in agent works on the open project only: ask the
 user to open a new blank project in the editor rather than overwriting an unrelated project.
+
+
+### Review an analog clock before presenting the result
+The clock widget generates the dial and hands: use get_widget_schema("analog_clock") and
+update_item(id, changes={"props": {...}}) for tick density, rim, hand weight, second-hand
+visibility and colors. Match the page background and make the hands legible. Preview with
+render_page(page=..., clock_time="10:08:30"), then a different time to check the moving
+hands. Plain render_page only shows the static dial. Remove placeholder zeros using an
+empty text initial value or a meaningful state tied to firmware. If your model cannot
+receive images, describe what the preview tool confirms and ask the user to judge the
+render rather than claiming you saw it. A preview never proves the display hardware.

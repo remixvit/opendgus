@@ -55,3 +55,29 @@ def test_in_app_tools_build_clock_keypad_and_bridge(tmp_path, monkeypatch):
     assert "BridgePanel" in call("read_controller_file", board=board, path="wifi/src/controller.cpp")["content"]
     call("set_screensaver", remove=True)
     assert T.SESSION.load().page(1).name == "Saver"  # authored page is not deleted
+
+
+def test_clock_styling_and_timed_preview_are_available_in_agent_tools(tmp_path, monkeypatch):
+    monkeypatch.setattr(T.SESSION, "folder", None)
+    p = tmp_path / "clock"
+    T.create_project(str(p), width=480, height=480)
+    T.add_page(id=1, name="Clock")
+    item = T.add_control(1, "analog_clock", 70, 60, 340, 340)
+    T.add_variable("time_status", type="text", length=16)
+    T.add_control(1, "live_text", 60, 418, 360, 30, "time_status")
+    tools = {x.name: x for x in tool_defs()}
+    style = run_tool(tools["get_widget_schema"], {"type": "analog_clock"})
+    assert style.ok and "hand_weight" in style.text and "second_hand" in style.text
+    edit = run_tool(tools["update_item"], {"id": item["id"], "changes": {"props": {
+        "ticks": "hours", "rim": True, "hand_weight": "thin", "second_hand": False
+    }}})
+    assert edit.ok, edit.text
+    snapshot = (p / "project.json").read_bytes()
+    first = run_tool(tools["render_page"], {"page": 1, "clock_time": "10:08:30", "scale": 1})
+    second = run_tool(tools["render_page"], {"page": 1, "clock_time": "18:42:05", "scale": 1})
+    assert first.ok and second.ok, (first.text, second.text)
+    assert first.png and second.png and first.png != second.png
+    assert "literal 0: time_status" in first.text and "10:08:30" in first.text
+    assert (p / "project.json").read_bytes() == snapshot and not (p / "build").exists()
+    bad = run_tool(tools["render_page"], {"page": 1, "clock_time": "60:00:00"})
+    assert not bad.ok

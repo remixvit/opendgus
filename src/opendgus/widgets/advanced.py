@@ -80,6 +80,10 @@ class AnalogClockProps(Props):
     dial: str = "muted"
     hands: str = "text"
     seconds: str = "primary"
+    ticks: Literal["quarters", "hours", "minutes", "none"] = Field("quarters", description="Dial tick density")
+    rim: bool = Field(False, description="Draw a ring around the dial")
+    second_hand: bool = Field(True, description="Show the accent second hand")
+    hand_weight: Literal["thin", "regular", "bold"] = "regular"
 
 
 @widget
@@ -94,16 +98,19 @@ class AnalogClock(Widget):
         x, y = c.x+c.w//2, c.y+c.h//2
         r = max(2,min(c.w,c.h)//2-3)
         draw = ImageDraw.Draw(img)
-        color = ctx.rgb(self.props(c).dial)
-        # A clean dial stays legible at the panel's native pixel size.
+        p = self.props(c)
+        color = ctx.rgb(p.dial)
         line_w = max(2, r//38)
-        for i in range(4):
-            angle = i * math.tau / 4
+        if p.rim:
+            draw.ellipse((x-r,y-r,x+r,y+r),outline=color,width=max(1,r//64))
+        step = {"none": 0, "minutes": 1, "hours": 5, "quarters": 15}[p.ticks]
+        for i in range(0, 60, step) if step else ():
+            angle = i * math.tau / 60
             u,v = math.sin(angle),-math.cos(angle)
             end = r-5
-            start = end-max(9,r//11)
+            start = end-(max(9,r//11) if i%15==0 else max(4,r//29))
             draw.line((round(x+start*u),round(y+start*v),round(x+end*u),round(y+end*v)),
-                      fill=color,width=line_w)
+                      fill=color,width=line_w if i%15==0 else max(1,line_w//2))
 
     def expand(self, ctx, c):
         p = self.props(c)
@@ -114,8 +121,13 @@ class AnalogClock(Widget):
         for name,frac,width,color in (("hour",.49,max(5,r//17),p.hands),
                                       ("minute",.72,max(3,r//30),p.hands),
                                       ("second",.84,max(2,r//70),p.seconds)):
+            if name == "second" and not p.second_hand:
+                values.update(icon_second=0xFFFF, second_cx=0, second_cy=0)
+                continue
             length = int(r*frac)
-            hub = max(3,r//32) if name == "second" else 0
+            weight = {"thin": .72, "regular": 1., "bold": 1.4}[p.hand_weight]
+            width = max(2, round(width*weight))
+            hub = max(3,r//32) if name == "second" or (name == "minute" and not p.second_hand) else 0
             tail = max(7,r//8) if name == "second" else 1
             axis = max(hub+3,width//2+3)
             pivot = length+4

@@ -589,15 +589,48 @@ def arrange(ids: list[str], mode: Literal["left", "right", "top", "bottom", "cen
 
 # ======================================================================= render / validate / build
 
-def render_page(page: int = 0, scale: float = 0.5, outlines: bool = False) -> ToolImage:
+def render_page(page: int = 0, scale: float = 0.5, outlines: bool = False, clock_time: Optional[str] = None) -> ToolImage:
     """Render a page as it will look on the display (PNG). Use this to check your design. scale<1 saves tokens.
-    outlines=True draws touch areas (yellow) and dynamic controls (magenta) with their ids."""
+    outlines=True draws touch areas and IDs. For an analog_clock use clock_time="10:08:30"
+    to preview the actual rendered hands, live fields and dial from an isolated emulator.
+    Do this before judging clock appearance; plain render_page shows only the static artwork.
+    The simulated time is not written to the project, running emulator, or device."""
     from PIL import ImageDraw
     p = SESSION.load()
-    r = compile_project(p, SESSION.require(), write=False)
-    if page not in r.pages:
-        raise ToolError(f"page {page} not rendered; issues: {[str(i) for i in r.issues][:5]}")
-    img = r.pages[page].copy()
+    clock_summary = ""
+    if clock_time is None:
+        r = compile_project(p, SESSION.require(), write=False)
+        if page not in r.pages:
+            raise ToolError(f"page {page} not rendered; issues: {[str(i) for i in r.issues][:5]}")
+        img = r.pages[page].copy()
+    else:
+        from datetime import datetime
+        from tempfile import TemporaryDirectory
+        from ..emulator import Device
+        parts = clock_time.split(":")
+        if len(parts) != 3 or any(len(x) != 2 or not x.isascii() or not x.isdecimal() for x in parts):
+            raise ToolError('clock_time must be HH:MM:SS, e.g. "10:08:30".')
+        try:
+            rtc = datetime(2026, 1, 1, *map(int, parts))
+        except ValueError as e:
+            raise ToolError("Invalid clock_time: use a valid 24-hour time.") from e
+        pg = p.page(page)
+        clocks = [c for c in pg.controls if c.visible and c.type in {"analog_clock", "raw:analog_clock"}]
+        if not clocks:
+            raise ToolError("This page has no visible analog clock. Use ordinary render_page.")
+        with TemporaryDirectory(prefix="opendgus-clock-") as temp:
+            r = compile_project(p, SESSION.require(), out_dir=Path(temp) / "DWIN_SET")
+            if not r.ok:
+                raise ToolError(f"clock preview build failed: {[str(i) for i in r.issues][:5]}")
+            dev = Device.from_folder(r.out_dir, rtc=rtc)
+            dev.set_page(page)
+            img = dev.render()
+        settings = {c.id: W.get("analog_clock").props(c).model_dump() for c in clocks if c.type == "analog_clock"}
+        clock_summary = f"Simulated {clock_time}, page {page}. Clock settings: {json.dumps(settings)}. "
+        labels = [c.var for c in pg.controls if c.visible and c.type == "live_text" and c.var
+                  and p.variable(c.var).init == 0]
+        if labels:
+            clock_summary += "Live text defaults to literal 0: " + ", ".join(labels) + ". Use an empty string or a meaningful label. "
     if outlines:
         d = ImageDraw.Draw(img)
         for c in p.page(page).controls:
@@ -607,7 +640,7 @@ def render_page(page: int = 0, scale: float = 0.5, outlines: bool = False) -> To
             if hasattr(e, "w"):
                 d.text((e.x + 3, e.y + e.h - 12), e.id, fill=(255, 255, 0))
     issues = [str(i) for i in r.issues]
-    return ToolImage(_png(img, scale), "issues: " + "; ".join(issues) if issues else "no issues")
+    return ToolImage(_png(img, scale), clock_summary + ("issues: " + "; ".join(issues) if issues else "no issues"))
 
 
 def validate() -> dict:
