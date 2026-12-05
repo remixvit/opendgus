@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { bridge, type UploadProgress } from "../lib/api";
+import { DEVICE_BAUD_RATES, deviceConnection, preferredPort, DEVICE_CONNECTION_KEY } from "../lib/deviceConnection";
 import { findItem } from "../lib/project";
 import { useStore } from "../store";
 import { Icon } from "./Icons";
@@ -184,7 +185,7 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
   const api = useStore((s) => s.api)!;
   const baudDefault = useStore((s) => s.project?.display.baud ?? 115200);
   const [ports, setPorts] = useState<{ port: string; description: string }[] | null>(null);
-  const [port, setPort] = useState("");
+  const [preferred, setPreferred] = useState("");
   const [baud, setBaud] = useState(baudDefault);
   const [info, setInfo] = useState<Record<string, unknown> | null>(null);
   const [busy, setBusy] = useState<null | "test" | "upload">(null);
@@ -193,17 +194,36 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
   const [result, setResult] = useState<{ uploaded: string[]; note?: string } | null>(null);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
 
+  const port = preferredPort(preferred, ports);
   const refresh = () => {
     setPorts(null);
     api.tool<{ port: string; description: string }[]>("list_serial_ports")
-      .then((p) => { setPorts(p); setPort((cur) => cur || p[0]?.port || ""); })
+      .then(setPorts)
       .catch((e) => { setPorts([]); setErr(errText(e)); });
   };
-  useEffect(refresh, []);
+  useEffect(() => {
+    let active = true;
+    void bridge.settingsGet(DEVICE_CONNECTION_KEY).catch(() => null).then((value) => {
+      if (!active) return;
+      const saved = deviceConnection(value);
+      if (saved.port) setPreferred(saved.port);
+      if (saved.baud) setBaud(saved.baud);
+      refresh();
+    });
+    return () => { active = false; };
+  }, []);
+
+  const remember = (port: string, baud: number) => {
+    if (port) setPreferred(port);
+    void bridge.settingsSet(DEVICE_CONNECTION_KEY, { port, baud }).catch(() => undefined);
+  };
 
   const test = async () => {
     setBusy("test"); setErr(null); setInfo(null);
-    try { setInfo(await api.tool("device_info", { port, baud })); } catch (e) { setErr(errText(e)); }
+    try {
+      setInfo(await api.tool("device_info", { port, baud }));
+      remember(port, baud);
+    } catch (e) { setErr(errText(e)); }
     setBusy(null);
   };
   const upload = async () => {
@@ -215,6 +235,7 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
     try {
       await useStore.getState().flushSave();
       setResult(await api.tool("device_upload", { port, baud, confirm: true }));
+      remember(port, baud);
       setConfirm(false);
     } catch (e) { setErr(errText(e)); }
     clearInterval(timer);
@@ -229,18 +250,26 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
         <div className="field">
           <span>{t("device.port")}</span>
           <div className="row gap">
-            <select className="grow" value={port} onChange={(e) => setPort(e.target.value)} disabled={!ports?.length}>
+            <select className="grow" value={port} disabled={!ports?.length || !!busy} onChange={(e) => {
+              const next = e.target.value;
+              remember(next, baud);
+            }}>
               {ports === null && <option>{t("common.loading")}</option>}
               {ports?.length === 0 && <option value="">{t("device.noPorts")}</option>}
+              {!!ports?.length && !port && <option value="" disabled>{t("device.selectPort")}</option>}
               {ports?.map((p) => <option key={p.port} value={p.port}>{p.port} — {p.description}</option>)}
             </select>
-            <button className="icon-btn" title={t("device.refresh")} onClick={refresh}><Icon name="refresh" /></button>
+            <button className="icon-btn" title={t("device.refresh")} disabled={ports === null || !!busy} onClick={refresh}><Icon name="refresh" /></button>
           </div>
         </div>
         <label className="field">
           <span>{t("device.baud")}</span>
-          <select value={baud} onChange={(e) => setBaud(Number(e.target.value))}>
-            {[9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600].map((b) => <option key={b} value={b}>{b}</option>)}
+          <select value={baud} disabled={ports === null || !!busy} onChange={(e) => {
+            const next = Number(e.target.value);
+            setBaud(next);
+            remember(preferred || port, next);
+          }}>
+            {(DEVICE_BAUD_RATES.includes(baud) ? DEVICE_BAUD_RATES : [...DEVICE_BAUD_RATES, baud]).map((b) => <option key={b} value={b}>{b}</option>)}
           </select>
         </label>
         <div className="row gap">

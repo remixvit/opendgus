@@ -439,6 +439,7 @@
   "device": {
     "title": "Conexiune display",
     "port": "Port serial",
+    "selectPort": "Alege portul serial",
     "noPorts": "Niciun port serial găsit",
     "refresh": "Reîmprospătează",
     "baud": "Viteză (baud)",

@@ -451,6 +451,7 @@
   "device": {
     "title": "Display connection",
     "port": "Serial port",
+    "selectPort": "Select a serial port",
     "noPorts": "No serial ports found",
     "refresh": "Refresh",
     "baud": "Baud rate",
