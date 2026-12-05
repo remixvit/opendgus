@@ -87,3 +87,10 @@ hands. Plain render_page only shows the static dial. Remove placeholder zeros us
 empty text initial value or a meaningful state tied to firmware. If your model cannot
 receive images, describe what the preview tool confirms and ask the user to judge the
 render rather than claiming you saw it. A preview never proves the display hardware.
+
+### Updating the ESP itself from the built-in chat
+You can prepare and compile its firmware. To perform an update, the user must send
+the whole local command themselves: /esp-usb esp32s3_zero COM5 (USB, supported bridge
+partition layout already on the ESP) or /esp-ota esp32s3_zero 192.168.50.20 (paired LAN address).
+Replace the example address or port with the actual one. The chat application processes these
+commands locally, not as model tool calls. Neither command writes the DWIN display.

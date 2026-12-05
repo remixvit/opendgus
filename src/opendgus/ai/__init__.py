@@ -18,6 +18,16 @@ def run(session: ChatSession, user_text: str, emit: Emit, *, provider: str = "an
     if session.provider != provider:          # histories are provider-specific
         session.provider, session.history = provider, []
     try:
+        from .esp_commands import run_command
+        from ..device.esp_network import EspNetworkError
+        from ..tools.core import ToolError
+        try:
+            if run_command(user_text, session, emit):
+                return
+        except (ValueError, ToolError, EspNetworkError) as e:
+            emit({"type": "error", "message": str(e)})
+            emit({"type": "done", "stop_reason": "error"})
+            return
         if provider == "anthropic":
             from . import anthropic_provider as P
             P.chat(session, user_text, emit, api_key=api_key, model=model or P.DEFAULT_MODEL, effort=effort,
