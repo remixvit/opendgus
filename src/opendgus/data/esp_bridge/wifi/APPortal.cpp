@@ -16,7 +16,8 @@ static const char PORTAL_HTML[] PROGMEM = R"rawhtml(
   h1{font-size:1.4rem;margin-bottom:8px;color:#e94560}
   p.sub{font-size:.85rem;color:#888;margin-bottom:24px}
   label{display:block;font-size:.85rem;color:#aaa;margin-bottom:4px;margin-top:16px}
-  input{width:100%;padding:10px 14px;border-radius:8px;border:1px solid #333;background:#0f3460;color:#eee;font-size:1rem}
+  input,select{width:100%;padding:10px 14px;border-radius:8px;border:1px solid #333;background:#0f3460;color:#eee;font-size:1rem}
+  [hidden]{display:none!important}
   button{width:100%;padding:12px;border:none;border-radius:8px;font-size:1rem;cursor:pointer;transition:opacity .2s}
   button:hover{opacity:.85}
   button:disabled{opacity:.4;cursor:default}
@@ -35,10 +36,14 @@ static const char PORTAL_HTML[] PROGMEM = R"rawhtml(
   <p class="sub">Выберите WiFi сеть или введите вручную</p>
 
   <div id="step1">
-    <label>Сеть</label>
-    <input type="text" id="ssid" list="netlist" placeholder="SSID сети" autocomplete="off">
-    <datalist id="netlist"></datalist>
-    <div id="hint">Можно выбрать из списка или вписать вручную</div>
+    <label for="netlist">Сеть Wi-Fi</label>
+    <select id="netlist" disabled>
+      <option value="">Поиск сетей…</option>
+    </select>
+    <div id="manual-ssid" hidden>
+      <label for="ssid">Название сети (SSID)</label>
+      <input type="text" id="ssid" placeholder="Введите название сети" autocomplete="off">
+    </div>
 
     <label>Пароль</label>
     <input type="password" id="pass" placeholder="Пароль WiFi">
@@ -55,23 +60,50 @@ static const char PORTAL_HTML[] PROGMEM = R"rawhtml(
   </div>
 </div>
 <script>
-var pollTimer=null;
+var pollTimer=null, networks=[];
+var list=document.getElementById('netlist');
+var manual=document.getElementById('manual-ssid');
+var ssidInput=document.getElementById('ssid');
+list.addEventListener('change',function(){
+  manual.hidden=list.value!=='manual';
+  if(!manual.hidden) ssidInput.focus();
+});
+function addOption(value,text){
+  var option=document.createElement('option');
+  option.value=value;
+  option.textContent=text;
+  list.appendChild(option);
+}
+function renderNetworks(nets){
+  var seen=Object.create(null);
+  networks=[];
+  list.textContent='';
+  nets.forEach(function(n){
+    if(!n || typeof n.ssid!=='string' || !n.ssid || seen[n.ssid])return;
+    seen[n.ssid]=true;
+    networks.push(n);
+  });
+  addOption('',networks.length ? 'Выберите сеть ('+networks.length+')' : 'Сети не найдены');
+  networks.forEach(function(n,i){addOption(String(i),n.ssid+' ('+n.rssi+' dBm)');});
+  addOption('manual','Ввести название вручную');
+  list.value=networks.length ? '' : 'manual';
+  manual.hidden=list.value!=='manual';
+  list.disabled=false;
+}
 function loadNetworks(){
   fetch('/scan').then(function(r){return r.json();}).then(function(nets){
-    var list=document.getElementById('netlist');
-    list.replaceChildren();
-    nets.forEach(function(n){
-      var option=document.createElement('option');
-      option.value=n.ssid; option.textContent=n.ssid+' ('+n.rssi+' dBm)';
-      list.appendChild(option);
-    });
-    if(nets.length>0) document.getElementById('ssid').placeholder='SSID сети ('+nets.length+' найдено)';
-  }).catch(function(){});
+    renderNetworks(Array.isArray(nets) ? nets : []);
+  }).catch(function(){renderNetworks([]);});
 }
 function connect(){
-  var ssid=document.getElementById('ssid').value;
+  var selection=list.value;
+  var ssid=selection==='manual' ? ssidInput.value :
+    (selection!=='' && networks[Number(selection)] ? networks[Number(selection)].ssid : '');
   var pass=document.getElementById('pass').value;
-  if(!ssid)return;
+  if(!ssid){
+    document.getElementById('status').textContent='Выберите сеть или введите её название';
+    return;
+  }
   document.getElementById('btn').disabled=true;
   document.getElementById('status').innerHTML='<span class="spin">Подключаемся...</span>';
   fetch('/connect',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
