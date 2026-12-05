@@ -420,6 +420,56 @@ def add_control(page: int, type: str, x: int, y: int, w: int, h: int, var: Optio
         return {"id": c.id, "page": page}
 
 
+def add_page_items(page: int, elements: Optional[list[dict]] = None,
+                   controls: Optional[list[dict]] = None) -> dict:
+    """Add multiple elements and controls to one page in one atomic save (max 48 items).
+    Elements use add_element's element shape. Controls use add_control's fields without page:
+    {"type":"button","x":12,"y":20,"w":100,"h":48,"var":"key","props":{"label":"Next"}}.
+    Create referenced variables beforehand. Returns ids in input order.
+    If any item is invalid, nothing is saved. Retry the group with that item corrected."""
+    n = len(elements or []) + len(controls or [])
+    if not 1 <= n <= 48:
+        raise ToolError("Provide 1 to 48 elements and controls.")
+    with SESSION.lock:
+        p = SESSION.load()
+        pg = p.page(page)
+        pending_elements, pending_controls = [], []
+        for i, item in enumerate(elements or []):
+            try:
+                if "id" in item:
+                    raise ValueError("Do not supply an id for a new element.")
+                pending_elements.append(_ELEMENT.validate_python(item))
+            except (ValueError, TypeError, KeyError) as e:
+                raise ToolError(f"elements[{i}]: {e}") from e
+        for i, item in enumerate(controls or []):
+            try:
+                if "id" in item:
+                    raise ValueError("Do not supply an id for a new control.")
+                c = Control.model_validate(item)
+                if c.type.startswith("raw:"):
+                    if c.type[4:] not in S.REGISTRY:
+                        raise ValueError("Unknown raw control; see list_dgus_controls.")
+                else:
+                    w = W.WIDGETS.get(c.type)
+                    if w is None:
+                        raise ValueError("Unknown widget; see list_widgets.")
+                    w.props_model.model_validate(c.props)
+                    if not c.var and w.needs_var:
+                        raise ValueError(f"{c.type} needs a variable.")
+                    if c.var and w.needs_var and p.variable(c.var).type not in w.var_types:
+                        raise ValueError(f"{c.type} needs a variable of type {', '.join(w.var_types)}.")
+                if c.var:
+                    p.variable(c.var)
+                pending_controls.append(c)
+            except (ValueError, TypeError, KeyError) as e:
+                raise ToolError(f"controls[{i}]: {e}") from e
+        pg.elements.extend(pending_elements)
+        pg.controls.extend(pending_controls)
+        SESSION.save(p)
+        return {"page": page, "elements": [el.id for el in pending_elements],
+                "controls": [c.id for c in pending_controls]}
+
+
 def list_presets() -> list[dict]:
     """Reusable groups saved in this project; use apply_preset to place one on a page."""
     return [{"name": preset.name, "width": preset.width, "height": preset.height,
@@ -472,9 +522,18 @@ def update_item(id: str, changes: dict) -> dict:
         p = SESSION.load()
         pg, it = p.find(id)
         data = it.model_dump()
-        if "props" in changes and isinstance(it, Control):
-            data["props"] = {**data["props"], **changes["props"]}
-            changes = {k: v for k, v in changes.items() if k != "props"}
+        if isinstance(it, Control):
+            changes = dict(changes)
+            props = changes.pop("props", {})
+            if not isinstance(props, dict):
+                raise ToolError("changes.props must be an object with widget properties.")
+            widget_type = changes.get("type", it.type)
+            spec = W.WIDGETS.get(widget_type) if isinstance(widget_type, str) else None
+            # A known widget property at the top level is unambiguous if Control has no such field.
+            known = spec.props_model.model_fields if spec else {}
+            aliases = {k: changes.pop(k) for k in list(changes)
+                       if k in known and k not in Control.model_fields}
+            data["props"] = {**data["props"], **aliases, **props}
         data.update(changes)
         new = type(it).model_validate(data)
         if isinstance(new, Control) and not new.type.startswith("raw:"):
@@ -1067,7 +1126,7 @@ TOOLS = [list_display_profiles, decode_display_part_number, list_widgets, get_wi
          search_icons, list_templates, create_project, open_project, import_legacy_project, get_project, set_display, set_theme,
          set_screensaver,
          add_variable, update_variable, delete_variable, add_page, update_page, delete_page, duplicate_page,
-         add_element, add_control, list_presets, apply_preset, update_item, delete_item, arrange, apply_template,
+         add_element, add_control, add_page_items, list_presets, apply_preset, update_item, delete_item, arrange, apply_template,
          render_page, validate, build,
          emulator_start, emulator_tap, emulator_set_variable, emulator_wait, emulator_set_page, emulator_state,
          list_serial_ports, device_info, device_upload, device_read_variable, device_write_variable,

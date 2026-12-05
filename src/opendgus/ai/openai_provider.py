@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 import openai
 
-from .agent import MAX_TOOL_ROUNDS, ChatSession, Emit, b64, project_context, run_tool, system_prompt, tool_defs
+from .agent import MAX_TOOL_ROUNDS, ChatSession, Emit, b64, emit_tool_round_limit, project_context, run_tool, system_prompt, tool_defs
 
 OLLAMA_URL = "http://localhost:11434/v1"
 
@@ -118,8 +118,7 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
         if images and send_images:
             msgs.append({"role": "user", "content": [{"type": "text", "text": "Rendered page(s):"}] + [
                 {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64(p)}"}} for p in images]})
-    emit({"type": "error", "message": f"stopped after {MAX_TOOL_ROUNDS} tool rounds"})
-    emit({"type": "done", "stop_reason": "tool_rounds"})
+    emit_tool_round_limit(emit)
 
 
 def ollama_chat(session: ChatSession, user_text: str, emit: Emit, *, model: str = "qwen2.5:14b",

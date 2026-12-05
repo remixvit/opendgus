@@ -10,7 +10,7 @@ from typing import Optional
 
 import anthropic
 
-from .agent import MAX_TOOL_ROUNDS, ChatSession, Emit, b64, project_context, run_tool, system_prompt, tool_defs
+from .agent import MAX_TOOL_ROUNDS, ChatSession, Emit, b64, emit_tool_round_limit, project_context, run_tool, system_prompt, tool_defs
 
 DEFAULT_MODEL = "claude-opus-5-5"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -105,8 +105,7 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
                 r["is_error"] = True
             results.append(r)
         messages.append({"role": "user", "content": results})
-    emit({"type": "error", "message": f"stopped after {MAX_TOOL_ROUNDS} tool rounds"})
-    emit({"type": "done", "stop_reason": "tool_rounds"})
+    emit_tool_round_limit(emit)
 
 
 def check_key(api_key: str) -> bool:

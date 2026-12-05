@@ -35,7 +35,15 @@ EXCLUDED = {"create_project", "open_project", "device_upload", "device_write_var
             "device_info", "device_read_variable", "device_set_standby",
             "esp_upload_display", "esp_ota_update",
             "flash_controller", "create_controller_sample"}
-MAX_TOOL_ROUNDS = 40
+# Cap provider calls per user message to bound retries and API usage.
+MAX_TOOL_ROUNDS = 100
+
+
+def emit_tool_round_limit(emit: Emit) -> None:
+    emit({"type": "notice", "message":
+          f"Достигнут лимит работы за один ответ ({MAX_TOOL_ROUNDS} раундов). "
+          "Применённые изменения сохранены. Напиши «Продолжай с места остановки»."})
+    emit({"type": "done", "stop_reason": "tool_rounds"})
 
 
 @dataclass
@@ -98,7 +106,8 @@ def system_prompt() -> str:
             "For a new design, first identify the display size, data the controller supplies, touch actions, and "
             "whether a controller board is needed. Ask only for information that prevents a working design; support "
             "any device or industry. Discover widgets with list_widgets/get_widget_schema, including their verification "
-            "status and runtime input. Work step by step: read the project, make focused changes, render each page, "
+            "status and runtime input. Use add_page_items to add several elements and controls on one page in one call. "
+            "For update_item, put widget settings inside changes.props. Work step by step: read the project, make focused changes, render each page, "
             "validate, then exercise important controls in the emulator and correct problems. Distinguish emulator "
             "approximation from hardware verification. Keep replies short: say what changed and which controller "
             "data or hardware test is still needed. Do not invent hardware facts.\n\n" + guide)
