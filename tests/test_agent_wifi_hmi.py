@@ -1,3 +1,5 @@
+from PIL import ImageChops
+
 from opendgus.ai.agent import run_tool, tool_defs
 from opendgus.emulator import Device
 from opendgus.tools import core as T
@@ -32,7 +34,11 @@ def test_in_app_tools_build_clock_keypad_and_bridge(tmp_path, monkeypatch):
     d = Device.from_folder(b["out"])
     d.write_vp(0x0084, [0x5A01, 1])
     d.write_vp(0x009C, [0x5AA5, 0x1A0C, 0x0512, 0x2300])
-    before = d.render().tobytes()
+    frame = d.render().convert("RGB")
+    red, green, blue = frame.split()
+    # The dark-blue project background is never black; no black hand rectangles are allowed.
+    assert ImageChops.lighter(ImageChops.lighter(red, green), blue).getextrema()[0] >= 10
+    before = frame.tobytes()
     d.tick(15000)
     assert before != d.render().tobytes()
     addr = int(b["variables"]["key"], 16)

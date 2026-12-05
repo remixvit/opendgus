@@ -1219,9 +1219,14 @@ class Device:
         t = self.rtc()
         for name, deg in (("hour", (t.hour % 12 + t.minute / 60) * 30), ("minute", t.minute * 6 + t.second / 10),
                           ("second", t.second * 6)):
-            im = self.icon(v["icon_lib"], v[f"icon_{name}"])
+            number = v[f"icon_{name}"]
+            if number == 0xFFFF:    # disabled hand, per DWIN DGUS II §7.14.3
+                continue
+            im = self.icon(v["icon_lib"], number)
             if im is not None:
-                self._rotated(img, im, v[f"{name}_cx"], v[f"{name}_cy"], v["x"], v["y"], deg)
+                # Clock hands are cut out from a near-black JPEG matte, not rotated rectangles.
+                self._rotated(img, im, v[f"{name}_cx"], v[f"{name}_cy"], v["x"], v["y"], deg,
+                              mode=0, filter_set=6)
 
     # -- numbers and text
 

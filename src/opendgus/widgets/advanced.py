@@ -95,13 +95,15 @@ class AnalogClock(Widget):
         r = max(2,min(c.w,c.h)//2-3)
         draw = ImageDraw.Draw(img)
         color = ctx.rgb(self.props(c).dial)
-        draw.ellipse((x-r,y-r,x+r,y+r),outline=color,width=max(1,r//55))
-        for i in range(60):
-            angle = i*math.tau/60
+        # A clean dial stays legible at the panel's native pixel size.
+        line_w = max(2, r//38)
+        for i in range(4):
+            angle = i * math.tau / 4
             u,v = math.sin(angle),-math.cos(angle)
             end = r-5
-            start = max(1,end-(max(5,r//10) if i%5==0 else max(2,r//32)))
-            draw.line((x+start*u,y+start*v,x+end*u,y+end*v),fill=color,width=2 if i%5==0 else 1)
+            start = end-max(9,r//11)
+            draw.line((round(x+start*u),round(y+start*v),round(x+end*u),round(y+end*v)),
+                      fill=color,width=line_w)
 
     def expand(self, ctx, c):
         p = self.props(c)
@@ -109,13 +111,21 @@ class AnalogClock(Widget):
         if r < 26:
             raise ValueError("analog_clock needs at least 64x64 pixels")
         values = dict(x=c.x+c.w//2,y=c.y+c.h//2,icon_lib=ctx.icon_lib)
-        for name,frac,width,color in (("hour",.53,max(5,r//13),p.hands),
-                                      ("minute",.75,max(4,r//21),p.hands),
-                                      ("second",.86,max(3,r//38),p.seconds)):
-            length,axis = int(r*frac),width+4
-            hand = Image.new("RGB",(axis*2+1,length+axis+8),"black")
-            ImageDraw.Draw(hand).line((axis,length+4,axis,4),fill=ctx.rgb(color),width=width)
-            values.update({f"icon_{name}":ctx.icon(hand),f"{name}_cx":axis,f"{name}_cy":length+4})
+        for name,frac,width,color in (("hour",.49,max(5,r//17),p.hands),
+                                      ("minute",.72,max(3,r//30),p.hands),
+                                      ("second",.84,max(2,r//70),p.seconds)):
+            length = int(r*frac)
+            hub = max(3,r//32) if name == "second" else 0
+            tail = max(7,r//8) if name == "second" else 1
+            axis = max(hub+3,width//2+3)
+            pivot = length+4
+            hand = Image.new("RGB",(axis*2+1,pivot+max(tail,hub)+4),"black")
+            draw = ImageDraw.Draw(hand)
+            rgb = ctx.rgb(color)
+            draw.line((axis,4,axis,pivot+tail),fill=rgb,width=width)
+            if hub:
+                draw.ellipse((axis-hub,pivot-hub,axis+hub,pivot+hub),fill=rgb)
+            values.update({f"icon_{name}":ctx.icon(hand),f"{name}_cx":axis,f"{name}_cy":pivot})
         return [Record("analog_clock",values)]
 
 
