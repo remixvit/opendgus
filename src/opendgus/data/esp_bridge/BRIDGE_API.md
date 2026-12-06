@@ -61,3 +61,17 @@ Existing USB-provisioned UART attributes and pairing key are kept for OTA.
 Use a CRC-off DGUS project, the Wi-Fi bridge does not support UART CRC.
 Use the PlatformIO firmware.bin as the ESP OTA artifact. The DWIN UART
 uploader excludes T5LCFG.CFG and the DWIN kernel; omit them for SD tests as well.
+
+
+### Analog clock on a panel without an RTC
+
+Use the `analog_clock` widget with `source: "controller"` and separate `uint16`
+project variables in `hour_var`, `minute_var`, and `second_var` (skip the last
+when `second_hand: false`). The widget rotates its icons using half-degree
+angles, 0 at 12 o'clock and clockwise. In the controller call
+`BridgePanel::setClockHands(panel, local, VP_CLOCK_HOUR, VP_CLOCK_MINUTE, VP_CLOCK_SECOND)`
+with the real names from vars.h and a valid local time. For large digital
+digits use a `live_text` variable updated from the same time. Never set the
+panel RTC on this path. After SNTP succeeds, continue reading the ESP system
+clock even if Wi-Fi is offline. The agent's `render_page(clock_time="10:08:30")`
+can preview hand positions without writing to the project or hardware.

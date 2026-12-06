@@ -18,13 +18,14 @@ from PIL import Image, ImageDraw
 
 from . import widgets as _widgets  # noqa: F401  (registers widgets)
 from .codegen.addresses import c_header
+from .device.font_upload import font_changes, font_manifest, prior_fonts
 from .formats import controls as C
 from .formats import icl as ICL
 from .formats import spec as S
 from .formats import specs as _specs  # noqa: F401  (registers specs)
 from .formats.cfg import CfgOptions, build_cfg
 from .formats.fonts import build_cyrillic_font, paint_cyrillic_text
-from .formats.text_vp import unicode_text_bytes
+from .formats.text_vp import normalize_live_text, unicode_text_bytes
 from .model import Control, Page, Project, Text, Variable
 from .profiles import JPEG_LIMIT
 from .render.fonts import font_path, load_font
@@ -61,6 +62,7 @@ class BuildResult:
     vps: dict[str, int] = field(default_factory=dict)
     issues: list[Issue] = field(default_factory=list)
     icon_count: int = 0
+    fonts: dict = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -199,7 +201,7 @@ def _init_bin(project: Project, vps: dict[str, int]) -> bytes:
     for v in project.variables:
         a = vps[v.name] * 2
         if v.type == "text":
-            raw = (unicode_text_bytes(str(v.init), v.length) if v.is_unicode_text
+            raw = (unicode_text_bytes(str(v.init), v.length, project.display.compact_cyrillic) if v.is_unicode_text
                    else str(v.init).encode("latin-1", "replace")[:v.length])
             data[a:a + len(raw)] = raw
         elif v.type in ("int32", "uint32"):
@@ -223,7 +225,7 @@ def _check_unicode_vps(project: Project, vps: dict[str, int]) -> None:
             if other is not v and start < hi and lo < end:
                 raise BuildError(f"{v.name}: Cyrillic text overlaps variable {other.name}")
         try:
-            unicode_text_bytes(str(v.init), v.length)
+            unicode_text_bytes(str(v.init), v.length, project.display.compact_cyrillic)
         except ValueError as e:
             raise BuildError(f"{v.name}: {e}") from e
 
@@ -316,9 +318,11 @@ def _draw_initial_state(ctx: Context, c: Control, img: Image.Image) -> None:
     v = int(var.init) if var.type != "text" else 0
     if isinstance(w, LiveText) and var.is_unicode_text:
         p = w.props(c)
+        compact = ctx.p.display.compact_cyrillic
         text = str(var.init)
-        unicode_text_bytes(text, var.length)
-        data = build_cyrillic_font(font_path("Inter"), p.font_x, p.font_y)
+        unicode_text_bytes(text, var.length, compact)
+        text = normalize_live_text(text, compact)
+        data = build_cyrillic_font(font_path("Inter"), p.font_x, p.font_y, compact)
         paint_cyrillic_text(img, text, data, (c.x, c.y, c.w, c.h), (p.font_x, p.font_y),
                             (*ctx.rgb(p.color), 255), {"left": 0, "right": 1, "center": 2}[p.align])
     elif isinstance(w, B.Button):
@@ -484,7 +488,8 @@ def compile_project(project: Project, folder: Optional[Path] = None, out_dir: Op
                     if isinstance(value, int) and 0 <= value < total:
                         taken.add(value)
         try:
-            fonts = {dim: build_cyrillic_font(font_path("Inter"), *dim) for dim in font_matrices}
+            fonts = {dim: build_cyrillic_font(font_path("Inter"), *dim, d.compact_cyrillic)
+                     for dim in font_matrices}
             names = {dim: f"Cyrillic font {dim[0]}x{dim[1]}" for dim in fonts}
             locations = _alloc_slots([(names[dim], len(data)) for dim, data in fonts.items()],
                                      24, min(48, total), taken | set(range(24)))
@@ -527,6 +532,7 @@ def compile_project(project: Project, folder: Optional[Path] = None, out_dir: Op
         res.files[name] = {"slot": slot, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
     if write:
+        res.fonts = font_changes(prior_fonts(out_dir.parent / "manifest.json"), font_manifest(res.files))
         out_dir.mkdir(parents=True, exist_ok=True)
         for old in out_dir.iterdir():
             if old.is_file():

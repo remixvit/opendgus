@@ -149,3 +149,36 @@ def test_legacy_live_text_keeps_its_old_layout_and_project_json(tmp_path):
     assert raw[0x16:0x1d] == b"\0 \0\0\x0c\x18\0"
     b = (r.out_dir / "22.bin").read_bytes()
     assert b[0xA000:0xA004] == "Café".encode("latin-1")
+
+
+
+def test_compact_font_preserves_cyrillic_and_normalizes_live_punctuation(tmp_path):
+    from opendgus.formats.text_vp import compact_text_config, normalize_live_text
+    value = "\u0401\u0451 \u2116\u2014\u2026 CO\u2082"
+    expected = "\u0401\u0451 N-... CO2"
+    p = project(value)
+    p.display.compact_cyrillic = True
+    r = compile_project(p, tmp_path)
+    assert r.ok, r.issues
+    name, = [name for name in r.files if name.endswith(".HZK")]
+    font = (r.out_dir / name).read_bytes()
+    assert len(font) == (0x451 + 1) * glyph_bytes(12, 24)
+    assert len(font) < 55 * 1024
+    assert glyph_mask(font, 0x401, 12, 24).getbbox() and glyph_mask(font, 0x451, 12, 24).getbbox()
+    dev = Device(r.out_dir)
+    assert not dev.warnings
+    assert dev.var("message") == expected == normalize_live_text(value, True)
+    dev.set_var("message", "\u044f\u2014\u0410")
+    assert dev.var("message") == "\u044f-\u0410"
+    assert dev.var("counter") == 123
+    preview, issues = render_preview(p, tmp_path, 0)
+    assert not issues and preview.crop(BOX).getbbox() == dev.render().crop(BOX).getbbox()
+    cpp = compact_text_config(True)
+    assert "#define DGUS_COMPACT_CYRILLIC 1" in cpp
+    assert 'case 0x2014: return "-";' in cpp and 'case 0x2026: return "...";' in cpp
+
+
+def test_compact_length_checked_after_expanding_ellipsis(tmp_path):
+    p = project("\u2026", length=2)
+    p.display.compact_cyrillic = True
+    assert "maximum is 2" in str(compile_project(p, tmp_path).issues)

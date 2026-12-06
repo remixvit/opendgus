@@ -77,6 +77,10 @@ class Clock(Widget):
 
 
 class AnalogClockProps(Props):
+    source: Literal["rtc", "controller"] = Field("rtc", description="Use the display RTC or angle variables written by ESP")
+    hour_var: str | None = Field(None, description="Controller mode: uint16 VP variable for the hour hand, half-degrees")
+    minute_var: str | None = Field(None, description="Controller mode: uint16 VP variable for the minute hand, half-degrees")
+    second_var: str | None = Field(None, description="Controller mode: uint16 VP variable for the second hand, half-degrees")
     dial: str = "muted"
     hands: str = "text"
     seconds: str = "primary"
@@ -89,9 +93,9 @@ class AnalogClockProps(Props):
 @widget
 class AnalogClock(Widget):
     key, title, category = "analog_clock", "Analog clock", "display"
-    doc = "Analog clock with generated moving hand icons. Set the DWIN RTC from the controller."
+    doc = "Analog clock with generated hands. Use source=controller with angle variables on displays without RTC."
     verified = "csharp"
-    runtime_input = "display RTC; BridgePanel::setClock sets it over UART"
+    runtime_input = "Display RTC, or uint16 hand variables 0..719 (use BridgePanel::setClockHands)"
     props_model = AnalogClockProps
 
     def draw(self, ctx, c, img, pressed=False):
@@ -118,6 +122,14 @@ class AnalogClock(Widget):
         if r < 26:
             raise ValueError("analog_clock needs at least 64x64 pixels")
         values = dict(x=c.x+c.w//2,y=c.y+c.h//2,icon_lib=ctx.icon_lib)
+        fields = {"hour": p.hour_var, "minute": p.minute_var, "second": p.second_var}
+        records = []
+        if p.source == "controller":
+            needed = [p.hour_var, p.minute_var] + ([p.second_var] if p.second_hand else [])
+            if any(not name or name not in ctx.vps for name in needed):
+                raise ValueError("Controller clock needs named hour/minute variables and a second variable if its hand is enabled")
+            if len(set(needed)) != len(needed) or any(ctx.p.variable(name).type != "uint16" for name in needed):
+                raise ValueError("Controller clock hand variables must be distinct uint16 variables")
         for name,frac,width,color in (("hour",.49,max(5,r//17),p.hands),
                                       ("minute",.72,max(3,r//30),p.hands),
                                       ("second",.84,max(2,r//70),p.seconds)):
@@ -137,8 +149,15 @@ class AnalogClock(Widget):
             draw.line((axis,4,axis,pivot+tail),fill=rgb,width=width)
             if hub:
                 draw.ellipse((axis-hub,pivot-hub,axis+hub,pivot+hub),fill=rgb)
-            values.update({f"icon_{name}":ctx.icon(hand),f"{name}_cx":axis,f"{name}_cy":pivot})
-        return [Record("analog_clock",values)]
+            icon = ctx.icon(hand)
+            if p.source == "controller":
+                records.append(Record("icon_rotation", dict(
+                    vp=ctx.vps[fields[name]], icon=icon, icon_xc=axis, icon_yc=pivot,
+                    xc=values["x"], yc=values["y"], v_begin=0, v_end=720,
+                    al_begin=0, al_end=720, icon_lib=ctx.icon_lib, mode=0, filter_set=0x10)))
+            else:
+                values.update({f"icon_{name}":icon,f"{name}_cx":axis,f"{name}_cy":pivot})
+        return records if p.source == "controller" else [Record("analog_clock",values)]
 
 
 class AsciiKeypadProps(Props):

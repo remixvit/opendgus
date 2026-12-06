@@ -109,7 +109,9 @@ def system_prompt() -> str:
             "status and runtime input. Use add_page_items to add several elements and controls on one page in one call. "
             "For update_item, put widget settings inside changes.props. Work step by step: read the project, make focused changes, render each page, "
             "validate, then exercise important controls in the emulator and correct problems. Distinguish emulator "
-            "approximation from hardware verification. Keep replies short: say what changed and which controller "
+            "approximation from hardware verification. When you build the display, inspect the fonts result and say "
+            "whether fonts changed since the previous build. Never infer which fonts are on hardware from a build alone. "
+            "Keep replies short: say what changed and which controller "
             "data or hardware test is still needed. Do not invent hardware facts.\n\n" + guide)
 
 

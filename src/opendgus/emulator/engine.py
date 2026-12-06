@@ -40,7 +40,7 @@ from ..formats import icl as ICL
 from ..formats import spec as S
 from ..formats import specs as _specs  # noqa: F401  (registers the control specs)
 from ..formats.fonts import glyph_bytes, paint_cyrillic_text
-from ..formats.text_vp import CYRILLIC_GLYPHS, unicode_text_bytes
+from ..formats.text_vp import COMPACT_GLYPHS, CYRILLIC_GLYPHS, unicode_text_bytes
 
 # ------------------------------------------------------------------ constants
 
@@ -243,8 +243,9 @@ class Device:
                     match = re.fullmatch(r"\d+_cyrillic_(\d{1,2})x(\d{1,3})", p.stem)
                     if match:
                         w, h = map(int, match.groups())
-                        size = (max(map(ord, CYRILLIC_GLYPHS)) + 1) * glyph_bytes(w, h)
-                        if not (4 <= w <= 64 and 8 <= h <= 128 and h % 2 == 0 and p.stat().st_size == size):
+                        sizes = {(max(map(ord, glyphs)) + 1) * glyph_bytes(w, h)
+                                 for glyphs in (CYRILLIC_GLYPHS, COMPACT_GLYPHS)}
+                        if not (4 <= w <= 64 and 8 <= h <= 128 and h % 2 == 0 and p.stat().st_size in sizes):
                             raise ValueError("invalid generated Cyrillic matrix dimensions or file size")
                         self.cyrillic_fonts[n] = w, h, p.read_bytes()
                 elif ext == ".BIN" and n == 13:
@@ -285,11 +286,13 @@ class Device:
         # manifest.json written by the compiler next to DWIN_SET
         self.variables: dict[str, int] = {}
         self.unicode_text: dict[str, int] = {}
+        self.compact_cyrillic = False
         self.press_pages: dict[int, int] = {}
         man = self.folder.parent / "manifest.json"
         if man.exists():
             try:
                 m = json.loads(man.read_text(encoding="utf-8"))
+                self.compact_cyrillic = m.get("display", {}).get("compact_cyrillic") is True
                 self.variables = {k: int(v, 0) if isinstance(v, str) else int(v)
                                   for k, v in m.get("variables", {}).items()}
                 self.unicode_text = {k: v for k, v in m.get("unicode_text", {}).items()
@@ -455,7 +458,7 @@ class Device:
 
     def set_var(self, name: str, value: int | str) -> None:
         if name in self.unicode_text:
-            raw = unicode_text_bytes(str(value), self.unicode_text[name])
+            raw = unicode_text_bytes(str(value), self.unicode_text[name], self.compact_cyrillic)
             self.write_vp(self.variables[name], [int.from_bytes(raw[i:i + 2], "big")
                                                 for i in range(0, len(raw), 2)])
         else:

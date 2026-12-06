@@ -29,6 +29,8 @@ _BRIDGE_ERRORS = {
     "DWIN block write failed; retry whole package", "DWIN blocks missing", "DWIN reset command failed",
     "OTA image does not fit", "Unexpected OTA block", "Wrong ESP image or chip", "OTA flash write failed",
     "OTA validation failed", "Unexpected operation", "unauthorized",
+    "DWIN needs upload recovery", "Invalid RTC request", "DWIN RTC did not respond",
+    "Invalid DWIN page", "DWIN page write failed", "DWIN page not confirmed",
 }
 
 
@@ -80,9 +82,14 @@ def save_pairing(host: str, key: str) -> None:
         raise EspPairingInputError("The ESP pairing key must contain 64 hexadecimal characters.")
     with _PAIRING_LOCK:
         path = _pairing_path()
-        pairs = {**_pairings(), host: key.lower()}
+        pairs = _pairings()
+        previous = pairs.get(host)
+        pairs[host] = key.lower()
         temp = None
         try:
+            if previous and previous != pairs[host]:
+                from .font_upload import invalidate, receipt_id
+                invalidate(receipt_id(host, previous))
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                              delete=False) as out:
@@ -96,6 +103,16 @@ def save_pairing(host: str, key: str) -> None:
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
+
+
+def display_receipt_id(host: str) -> str:
+    from .font_upload import receipt_id
+    host = private_host(host)
+    with _PAIRING_LOCK:
+        key = _pairings().get(host)
+    if not key:
+        raise EspNetworkError("Pair this ESP before uploading to its display.")
+    return receipt_id(host, key)
 
 
 class EspBridge:
@@ -204,7 +221,25 @@ class EspBridge:
         for field in ("dwin_version", "dwin_page"):
             if type(info.get(field)) is int and 0 <= info[field] <= 65535:
                 result[field] = info[field]
+        if info.get("dwin_control") is True:
+            result["dwin_control"] = True
         return result
+
+    def set_page(self, page: int) -> int:
+        if type(page) is not int or not 0 <= page <= 999:
+            raise EspNetworkError("Choose a DWIN page between 0 and 999.")
+        active = self.request("dwin_page", index=page).get("dwin_page")
+        if type(active) is not int or active != page:
+            raise EspNetworkError("ESP did not confirm the active DWIN page.")
+        return active
+
+    def read_rtc(self) -> list[int]:
+        words = self.request("dwin_rtc").get("rtc_words")
+        if not isinstance(words, list) or len(words) != 4 or any(
+            type(word) is not int or not 0 <= word <= 0xffff for word in words
+        ):
+            raise EspNetworkError("Invalid RTC response from the display.")
+        return words
 
     def abort(self) -> None:
         if self._usable:
@@ -221,6 +256,7 @@ class SlotFile:
     path: Path
     size: int
     blocks: range
+    sha256: str | None = None
 
 
 def display_plan(out_dir: Path, files: dict, flash_mb: int) -> list[SlotFile]:
@@ -242,7 +278,7 @@ def display_plan(out_dir: Path, files: dict, flash_mb: int) -> list[SlotFile]:
         if occupied & reserved:
             raise EspNetworkError(f"Compiled asset {name} overlaps another display slot.")
         occupied.update(reserved)
-        plan.append(SlotFile(name, slot, path, size, span))
+        plan.append(SlotFile(name, slot, path, size, span, files[name].get("sha256")))
     if not plan:
         raise EspNetworkError("No uploadable display files from the build.")
     return plan
@@ -264,6 +300,7 @@ def upload_display(host: str, plan: list[SlotFile], flash_mb: int, progress) -> 
             done = 0
             for asset in plan:
                 progress("write", file=asset.name, done=done)
+                digest = hashlib.sha256()
                 with asset.path.open("rb") as src:
                     if os.fstat(src.fileno()).st_size != asset.size:
                         raise EspNetworkError("The compiled files changed during upload.")
@@ -272,9 +309,12 @@ def upload_display(host: str, plan: list[SlotFile], flash_mb: int, progress) -> 
                         chunk = src.read(length)
                         if len(chunk) != length:
                             raise EspNetworkError("The compiled files changed during upload.")
+                        digest.update(chunk)
                         bridge.request("dwin_block", block, chunk.ljust(BLOCK_SIZE, b"\xFF"))
                         done += BLOCK_SIZE
                         progress("write", file=asset.name, done=done)
+                if asset.sha256 is not None and digest.hexdigest() != asset.sha256:
+                    raise EspNetworkError("The compiled files changed during upload.")
             progress("reset", file=None, done=total)
             bridge.request("dwin_finish")
         except BaseException:

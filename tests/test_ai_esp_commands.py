@@ -11,13 +11,16 @@ from opendgus.ai import esp_commands as c
 def test_commands_are_local_not_model_tools():
     names = {t.name for t in tool_defs()}
     assert not {"flash_controller", "esp_ota_update", "esp_upload_display", "run_command"} & names
-    for s in ("Can you flash?", "Do not run /esp-usb esp32s3_zero COM5", '"/esp-ota esp32s3_zero 192.168.50.20"'):
+    for s in ("Can you flash?", "не прошей плату", "прошей?", "не прошей", "если прошей", '"прошей"', "собери и прошей", "прошeй плату через USB", "Do not run /esp-usb esp32s3_zero COM5", '"/esp-ota esp32s3_zero 192.168.50.20"'):
         assert not c.run_command(s, ChatSession(), lambda _: None)
 
 
 @pytest.mark.parametrize("transport,target", [("usb", "COM5"), ("ota", "192.168.50.20")])
-def test_direct_command_selects_only_current_project_and_requested_target(tmp_path, monkeypatch, transport, target):
+@pytest.mark.parametrize("repeat_command", ["Прошей плату!", "прошей", "прошёЙ!", "Прошей ЕСП32", "Прошей ESP", "/esp-flash"])
+def test_direct_command_selects_only_current_project_and_requested_target(tmp_path, monkeypatch, transport, target, repeat_command):
     monkeypatch.setattr(c.SESSION, "folder", tmp_path)
+    monkeypatch.setattr(c, "_target_path", lambda p: p / "esp-target.json")
+    monkeypatch.setattr(c, "_usb_identity", lambda p: "303a:1001:bench")
     board = "esp32s3_zero"
     binfile = c.esp_bridge.root_for(tmp_path,board)/".pio/build/s3_zero/firmware.bin"
     binfile.parent.mkdir(parents=True)
@@ -38,6 +41,18 @@ def test_direct_command_selects_only_current_project_and_requested_target(tmp_pa
     events = []
     run(ChatSession(), f"/esp-{transport} {board} {target}", events.append)
     assert calls == [("esp32s3",target)] and events[-1]["stop_reason"] == "stop"
+    run(ChatSession(), repeat_command, events.append)
+    assert calls == [("esp32s3",target)] * 2 and events[-1]["stop_reason"] == "stop"
+    if transport == "usb":
+        monkeypatch.setattr(c, "_usb_identity", lambda p: "303a:1001:another")
+    else:
+        monkeypatch.setattr(c.net, "list_paired_hosts", lambda: [])
+    run(ChatSession(), "прошей плату", events.append)
+    assert len(calls) == 2 and events[-1]["stop_reason"] == "error"
+    monkeypatch.setattr(c.SESSION, "folder", tmp_path / "other")
+    run(ChatSession(), "/esp-flash", events.append)
+    assert len(calls) == 2 and events[-1]["stop_reason"] == "error"
+    assert "не запомнена" in events[-2]["message"]
 
 
 def test_bad_command_and_unpaired_host_do_not_compile(monkeypatch):

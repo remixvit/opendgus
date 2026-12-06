@@ -55,6 +55,7 @@ class Display(_M):
     standby: Standby = Field(default_factory=Standby)
     touch_beep: bool = True
     touch_auto_upload: bool = True
+    compact_cyrillic: bool = False
 
     @classmethod
     def from_profile(cls, pn: str) -> "Display":

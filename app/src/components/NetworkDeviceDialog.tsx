@@ -5,20 +5,21 @@ import { useStore } from "../store";
 import { Modal } from "./Modal";
 
 const HOST_SETTING = "device.espHost";
-type EspInfo = { chip?: string; dwin_configured?: boolean; dwin_version?: number; dwin_page?: number; ota_max_bytes?: number };
-type Result = { uploaded?: string[]; note?: string };
+type EspInfo = { chip?: string; dwin_configured?: boolean; dwin_version?: number; dwin_page?: number; dwin_control?: boolean; ota_max_bytes?: number };
+type Result = { uploaded?: string[]; skipped?: string[]; fonts_current?: boolean; note?: string };
 
 export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void; onSerial: () => void }) {
   const { t } = useTranslation();
   const api = useStore(s => s.api)!;
   const folder = useStore(s => s.folder);
+  const editorPage = useStore(s => s.pageId);
   const [host, setHost] = useState("");
   const [hosts, setHosts] = useState<string[]>([]);
   const [key, setKey] = useState("");
   const [pairing, setPairing] = useState(false);
   const [info, setInfo] = useState<EspInfo | null>(null);
   const [image, setImage] = useState("");
-  const [busy, setBusy] = useState<"connect" | "setup" | "display" | "ota" | null>(null);
+  const [busy, setBusy] = useState<"connect" | "setup" | "display" | "ota" | "page" | null>(null);
   const [setup, setSetup] = useState(false);
   const [ports, setPorts] = useState<{ port: string; description: string }[]>([]);
   const [setupPort, setSetupPort] = useState("");
@@ -29,6 +30,15 @@ export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [overwrite, setOverwrite] = useState(false);
+  const [fontOverride, setFontOverride] = useState<boolean | null>(null);
+  const [fontsCurrent, setFontsCurrent] = useState(false);
+  const includeFonts = fontOverride ?? !fontsCurrent;
+  const checkFonts = async (host: string) => {
+    try {
+      const state = await api.tool<{ fonts_current: boolean }>("esp_display_font_status", { host });
+      setFontsCurrent(state.fonts_current);
+    } catch { setFontsCurrent(false); }
+  };
   const ip = host.trim();
   const paired = hosts.includes(ip);
   const chip = info?.chip === "esp32c3" || info?.chip === "esp32s3" ? info.chip : null;
@@ -54,6 +64,7 @@ export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void
         setKey(""); setPairing(false);
       }
       setInfo(await api.tool<EspInfo>("esp_network_info", { host: ip }));
+      await checkFonts(ip);
       await bridge.settingsSet(HOST_SETTING, ip).catch(() => false);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(null); }
@@ -72,7 +83,8 @@ export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void
       await useStore.getState().flushSave();
       const result = fallback ? await api.setupEsp<EspInfo>(setupPort, ssid, password)
         : await api.pairEspUsb<EspInfo>(setupPort);
-      setHost(result.host); setInfo(result.info);
+      setHost(result.host); setInfo(result.info); setFontOverride(null);
+      await checkFonts(result.host);
       setHosts(old => Array.from(new Set([...old, result.host])));
       setSetup(false);
       await bridge.settingsSet(HOST_SETTING, result.host).catch(() => false);
@@ -90,11 +102,24 @@ export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void
       await useStore.getState().flushSave();
       const result = await api.tool<Result>(
         kind === "display" ? "esp_upload_display" : "esp_ota_update",
-        kind === "display" ? { host: ip, confirm: true } : { host: ip, board: chip, image: image.trim(), confirm: true });
-      setStatus([t(kind === "display" ? "device.uploaded" : "device.espOtaSent"), result.note].filter(Boolean).join(" "));
+        kind === "display" ? { host: ip, confirm: true, ...(fontOverride === null ? {} : { include_fonts: fontOverride }) } : { host: ip, board: chip, image: image.trim(), confirm: true });
+      setStatus([t(kind === "display" ? "device.uploaded" : "device.espOtaSent"), result.note,
+        result.skipped?.length ? t("device.skipped", { files: result.skipped.join(", ") }) : ""].filter(Boolean).join(" "));
+      if (kind === "display") { setFontsCurrent(result.fonts_current === true); setFontOverride(null); }
       if (kind === "ota") setInfo(null);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { if (kind === "display") { setFontsCurrent(false); setFontOverride(null); } setError(e instanceof Error ? e.message : String(e)); }
     finally { clearInterval(timer); setBusy(null); setOverwrite(false); }
+  };
+
+  const showPage = async () => {
+    setBusy("page"); setError(""); setStatus("");
+    try {
+      await useStore.getState().flushSave();
+      const { dwin_page } = await api.tool<{ dwin_page: number }>("esp_set_display_page",
+        { host: ip, page: editorPage });
+      setInfo(old => old ? { ...old, dwin_page } : old);
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(null); }
   };
 
   const chooseImage = async () => {
@@ -139,7 +164,7 @@ export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void
         </div>}
         <label className="field"><span>{t("device.espAddress")}</span>
           <input value={host} list="opendgus-esp-addresses" placeholder="192.168.1.50" disabled={!!busy}
-            onChange={e => { setHost(e.target.value); setKey(""); setInfo(null); setStatus(""); setOverwrite(false); }} />
+            onChange={e => { setHost(e.target.value); setKey(""); setInfo(null); setStatus(""); setOverwrite(false); setFontsCurrent(false); setFontOverride(null); }} />
           <datalist id="opendgus-esp-addresses">{hosts.map(item => <option key={item} value={item} />)}</datalist>
         </label>
         {(!paired || pairing) ? (
@@ -154,8 +179,15 @@ export function NetworkDeviceDialog({ onClose, onSerial }: { onClose: () => void
         {info && <div className="alert ok">{info.chip}
           {version ? ` · DWIN ${version} · ${t("device.espPage", { page: info.dwin_page })}`
             : info.dwin_configured ? "" : ` · ${t("device.espDwinNotConfigured")}`}</div>}
+        {!!info?.dwin_control && !!version && !!folder && <button className="btn" disabled={!!busy}
+          onClick={() => void showPage()}>{t("device.espShowPage", { page: editorPage })}</button>}
         <div className="danger-zone">
           <h4>{t("device.uploadTitle")}</h4>
+          <label className="check" title={t("device.includeFontsHint")}>
+            <input type="checkbox" checked={includeFonts} disabled={!!busy || !version}
+              onChange={e => setFontOverride(e.target.checked)} /> {t("device.includeFonts")}
+          </label>
+          {fontOverride === null && fontsCurrent && <p className="muted small">{t("device.fontsAuto")}</p>}
           <label className="check">
             <input type="checkbox" checked={overwrite} disabled={!!busy || !version}
               onChange={e => setOverwrite(e.target.checked)} /> {t("device.confirm")}

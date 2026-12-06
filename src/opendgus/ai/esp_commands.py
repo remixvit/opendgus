@@ -1,10 +1,14 @@
 """Local, direct-on-chat ESP commands. These are not callable by language models."""
+import hashlib
+import json
 import re
 import struct
 import subprocess
 import time
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+
+from serial.tools.list_ports import comports
 
 from ..codegen import esp_bridge
 from ..device import esp_network as net
@@ -14,6 +18,58 @@ from ..tools.core import SESSION
 CHIP = {"esp32s3_zero": "esp32s3", "esp32c3_super_mini": "esp32c3"}
 COMMAND = re.compile(r"/esp-(usb|ota) +(esp32s3_zero|esp32c3_super_mini) +(\S+)", re.ASCII)
 USAGE = "Команда: /esp-usb esp32s3_zero COM5 или /esp-ota esp32s3_zero 192.168.50.20"
+
+
+# Accept only a standalone, explicit command from the human chat input.
+REPEAT = re.compile(r"(?:прош[её]й(?:[ \t]+(?:плату|esp(?:32)?|есп(?:32)?))?|/esp-flash)[.!]*", re.IGNORECASE)
+
+
+def _target_path(project):
+    identity = hashlib.sha256(str(project).encode("utf-8")).hexdigest()
+    return Path.home() / ".opendgus" / "esp-targets" / (identity + ".json")
+
+
+def _saved_target(project):
+    try:
+        value = json.loads(_target_path(project).read_text(encoding="utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError
+        return value
+    except FileNotFoundError:
+        raise ValueError("Для этого проекта плата не запомнена. " + USAGE) from None
+    except (ValueError, OSError) as e:
+        raise ValueError("Не удалось прочитать сохранённую плату. " + USAGE) from e
+
+
+def _save_target(project, route, board, target, usb_id):
+    path = _target_path(project)
+    temp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
+            temp = Path(out.name)
+            json.dump(dict(route=route, board=board, target=target, usb_id=usb_id), out)
+        temp.replace(path)
+    except OSError as e:
+        raise ValueError("Не удалось сохранить способ прошивки для проекта.") from e
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def _usb_identity(target):
+    try:
+        for port in comports():
+            if port.device == target and port.vid is not None and port.pid is not None and port.serial_number:
+                return f"{port.vid:04x}:{port.pid:04x}:{port.serial_number}"
+    except OSError:
+        pass
+    return None
+
+
+def _require_same_usb(target, identity):
+    if not identity or _usb_identity(target) != identity:
+        raise ValueError("Не удалось подтвердить, что на USB-порту та же плата. " + USAGE)
 
 
 def _run(command, *args):
@@ -76,12 +132,22 @@ def flash_ota(chip, host, image, emit):
 
 def run_command(text, session, emit):
     text = text.strip()
-    if not text.startswith(("/esp-usb", "/esp-ota")):
+    repeat = REPEAT.fullmatch(text) is not None
+    if not repeat and not text.startswith(("/esp-usb", "/esp-ota", "/esp-flash")):
         return False
-    m = COMMAND.fullmatch(text)
-    if not m:
-        raise ValueError(USAGE)
-    route, board, target = m.groups()
+    if repeat:
+        project = SESSION.require().resolve()
+        saved = _saved_target(project)
+        route, board, target = (saved.get(k) for k in ("route", "board", "target"))
+        if route not in ("usb", "ota") or not isinstance(board, str) or board not in CHIP or not isinstance(target, str):
+            raise ValueError(USAGE)
+        usb_id = saved.get("usb_id")
+    else:
+        m = COMMAND.fullmatch(text)
+        if not m:
+            raise ValueError(USAGE)
+        route, board, target = m.groups()
+        usb_id = None
     chip = CHIP[board]
     if route == "usb":
         if not PORT.fullmatch(target):
@@ -90,8 +156,14 @@ def run_command(text, session, emit):
         target = net.private_host(target)
         if target not in net.list_paired_hosts():
             raise ValueError("Сначала привяжи ESP к редактору.")
-    project = SESSION.require().resolve()
-    emit({"type": "text", "delta": f"Собираю прошивку проекта {project.name} для {board}.\n"})
+    if repeat:
+        if route == "usb":
+            _require_same_usb(target, usb_id)
+    else:
+        project = SESSION.require().resolve()
+        _save_target(project, route, board, target, _usb_identity(target) if route == "usb" else None)
+    via = "Wi-Fi" if route == "ota" else "USB"
+    emit({"type": "text", "delta": f"Собираю прошивку проекта {project.name} для {board}. Цель: {via}, {target}.\n"})
     try:
         result = esp_bridge.compile_bridge(project, board)
         if not result["ok"]:
@@ -111,6 +183,8 @@ def run_command(text, session, emit):
             candidate.write_bytes(data)
             session.check()
             if route == "usb":
+                if repeat:
+                    _require_same_usb(target, usb_id)
                 result_text = flash_usb(chip, target, candidate, session.check)
             else:
                 result_text = flash_ota(chip, target, candidate, emit)

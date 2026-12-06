@@ -3,6 +3,12 @@
 #include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_mac.h>
+#if __has_include("project_name.h")
+#include "project_name.h"
+#else
+#define DGUS_PROJECT_HOST "opendgus"
+#endif
 #include "wifi/APPortal.h"
 #include "BridgeWifi.h"
 #if __has_include("vars.h")
@@ -44,7 +50,7 @@ Config cfg{};
 Preferences prefs;
 HardwareSerial dwin(1);
 WiFiServer listener(8267);
-APPortal portal("OpenDGUS-Setup");
+APPortal portal(DGUS_PROJECT_HOST "-setup");
 WiFiConnect wifi;
 WebServer dashboard(80);
 WiFiClient conn;
@@ -203,7 +209,7 @@ bool uartRead(uint8_t &v, uint32_t start, uint32_t timeout) {
   } while (left(start, timeout) && linkUp());
   return false;
 }
-bool receive(uint8_t cmd, uint16_t vp, uint16_t *word) {
+bool receive(uint8_t cmd, uint16_t vp, uint16_t *word, unsigned words = 1) {
   uint8_t b, len, body[255];
   uint32_t start = millis();
   while (left(start, 1000) && linkUp()) {
@@ -214,9 +220,10 @@ bool receive(uint8_t cmd, uint16_t vp, uint16_t *word) {
     for (unsigned i = 0; i < len; ++i) if (!uartRead(body[i],start,1000)) return false;
     if (!len || body[0] != cmd) continue;
     if (cmd == 0x82 && len == 3 && body[1] == 'O' && body[2] == 'K') return true;
-    if (cmd == 0x83 && len == 6 && body[1] == (vp >> 8) &&
-        body[2] == (vp & 255) && body[3] == 1) {
-      *word = (body[4] << 8) | body[5]; return true;
+    if (cmd == 0x83 && word && len == 4 + 2 * words && body[1] == (vp >> 8) &&
+        body[2] == (vp & 255) && body[3] == words) {
+      for (unsigned i = 0; i < words; ++i) word[i] = (body[4 + 2*i] << 8) | body[5 + 2*i];
+      return true;
     }
   }
   return false;
@@ -227,9 +234,12 @@ bool writeVp(uint16_t vp, const uint8_t *data, unsigned n, bool ack = true) {
   if (dwin.write(frame,n+6) != n+6) return false;
   return !ack || receive(0x82,vp,nullptr);
 }
+bool readVps(uint16_t vp, uint16_t *out, uint8_t words) {
+  const uint8_t req[] = {0x5a,0xa5,4,0x83,uint8_t(vp >> 8),uint8_t(vp),words};
+  return dwin.write(req,sizeof(req)) == sizeof(req) && receive(0x83,vp,out,words);
+}
 bool readVp(uint16_t vp, uint16_t &word) {
-  const uint8_t req[] = {0x5a,0xa5,4,0x83,uint8_t(vp >> 8),uint8_t(vp),1};
-  return dwin.write(req,sizeof(req)) == sizeof(req) && receive(0x83,vp,&word);
+  return readVps(vp,&word,1);
 }
 bool magicVp(uint16_t vp, bool ack = true) {
   const uint8_t words[] = {0x55,0xaa,0x5a,0xa5};
@@ -269,6 +279,8 @@ const char *operate(const char *op, unsigned index, unsigned length, char *extra
   if (is("info") && !index && !length) {
     snprintf(extra,extraLen,",\"chip\":\"%s\",\"dwin_configured\":%s,\"flash_mb\":%u,\"baud\":%lu,\"ota_max_bytes\":%u",
         chip, configured() ? "true":"false", cfg.flashMb, (unsigned long)cfg.baud, otaCapacity());
+    const size_t featureOffset = strlen(extra);
+    snprintf(extra+featureOffset,extraLen-featureOffset,",\"dwin_control\":true");
     if (configured() && mode == Mode::idle) {
       uint16_t version, page;
       if (readVp(0x000f,version) && version && version != 0xffff) {
@@ -282,9 +294,36 @@ const char *operate(const char *op, unsigned index, unsigned length, char *extra
     }
     return nullptr;
   }
+  if ((is("dwin_page") || is("dwin_rtc")) && !length && mode == Mode::idle) {
+    if (!configured()) return "DWIN unconfigured";
+    if (recoveryNeeded) return "DWIN needs upload recovery";
+    if (is("dwin_rtc")) {
+      if (index) return "Invalid RTC request";
+      uint16_t words[4] = {};
+      if (!readVps(0x0010,words,4)) return "DWIN RTC did not respond";
+      snprintf(extra,extraLen,",\"rtc_words\":[%u,%u,%u,%u]",
+               (unsigned)words[0], (unsigned)words[1], (unsigned)words[2], (unsigned)words[3]);
+      return nullptr;
+    }
+    if (index > 999) return "Invalid DWIN page";
+    const uint8_t page[] = {0x5a,0x01,uint8_t(index >> 8),uint8_t(index)};
+    if (!writeVp(0x0084,page,sizeof(page),false)) return "DWIN page write failed";
+    const uint32_t start = millis();
+    uint16_t active;
+    do {
+      if (readVp(0x0014,active) && active == index) {
+        snprintf(extra,extraLen,",\"dwin_page\":%u",index);
+        return nullptr;
+      }
+      delay(25);
+    } while (left(start,1200) && linkUp());
+    return "DWIN page not confirmed";
+  }
   if (is("abort") && !index && !length) { abortSession(); return nullptr; }
   if (is("dwin_begin") && !index && length && mode == Mode::idle) {
     if (!configured()) return "DWIN unconfigured";
+    if (scanJob == BridgeWifi::Job::busy || joinJob == BridgeWifi::Job::busy)
+      return "Wi-Fi operation active; retry display upload after it finishes";
     if (length == blockBytes || memchr(payload,0,length)) return "Invalid block manifest";
     payload[length] = 0;
     auto j = parse(reinterpret_cast<const char*>(payload),length);
@@ -417,9 +456,19 @@ void boardDefaults(Config &value) {
   value.flashMb = 8;
 #endif
 }
+void deviceName(char *out, size_t length, bool setup = false) {
+  uint8_t mac[6] = {};
+  if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
+    const uint64_t efuse = ESP.getEfuseMac();
+    for (size_t i = 0; i < sizeof(mac); ++i) mac[i] = uint8_t(efuse >> (8 * i));
+  }
+  snprintf(out, length, "%s%s-%02x%02x%02x", DGUS_PROJECT_HOST,
+           setup ? "-setup" : "", (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+}
+
 void setupMode() {
-  char name[32];
-  snprintf(name,sizeof(name),"OpenDGUS-Setup-%04lX",(unsigned long)(ESP.getEfuseMac() & 0xffff));
+  char name[33];
+  deviceName(name, sizeof(name), true);
   portalSaved = portalClose = false;
   portal.setName(name);
   setupAP = portal.begin();
@@ -496,7 +545,23 @@ void pollJoin() {
   if (paired) connectWifi();
   else if (!suppressSetup && !localAP) setupMode();
 }
+// An accepted bridge owns the UART and foreground loop until close/abort.
+void serviceBridgeSession() {
+  const bool linked = linkUp();
+  if (linked && !conn.available() && left(activityAt,ioTimeout)) return;
+  if (!linked || !left(activityAt,ioTimeout) || !request() || reboot) {
+    abortSession();
+    conn.stop();
+  }
+  activityAt = millis();
+  if (reboot) { delay(300); ESP.restart(); }
+}
+
 void network() {
+  if (conn || mode != Mode::idle) {
+    serviceBridgeSession();
+    return;
+  }
   if (setupAP) {
     pollScan();
     portal.loop();
@@ -534,13 +599,7 @@ void network() {
       nonce();
       conn.printf("{\"protocol\":1,\"challenge\":\"%s\",\"chip\":\"%s\"}\n",challenge,chip);
     }
-    if (!conn.available() && left(activityAt,ioTimeout)) return;
-    if (!linkUp() || !left(activityAt,ioTimeout) || !request() || reboot) {
-      abortSession();
-      conn.stop();
-    }
-    activityAt = millis();
-    if (reboot) { delay(300); ESP.restart(); }
+    serviceBridgeSession();
   } else {
     if (serving) {
       abortSession(); conn.stop(); listener.end(); serving=false;
@@ -612,8 +671,8 @@ bool setAP(bool enabled) {
     WiFi.mode(WIFI_STA);
     return true;
   }
-  char name[26];
-  snprintf(name,sizeof(name),"OpenDGUS-%04lX",(unsigned long)(ESP.getEfuseMac() & 0xffff));
+  char name[33];
+  deviceName(name, sizeof(name));
   WiFi.mode(WIFI_AP_STA);
   localAP = WiFi.softAP(name,nullptr,1,false,1);
   if (!localAP) WiFi.mode(WIFI_STA);
@@ -623,6 +682,9 @@ bool setAP(bool enabled) {
 
 void setup() {
   Serial.begin(115200);
+  char hostname[33];
+  deviceName(hostname, sizeof(hostname));
+  WiFi.setHostname(hostname);
   if (prefs.begin("opendgus",false) && prefs.getBytesLength("settings") == sizeof(cfg) &&
       prefs.getBytes("settings",&cfg,sizeof(cfg)) == sizeof(cfg) && cfg.version == 1) {
     paired = true;
@@ -651,7 +713,7 @@ void setup() {
   dwinUserSetup();
 }
 void loop() {
-  usb();
+  if (mode == Mode::idle && !conn) usb();
   network();
   if (mode == Mode::idle && !conn) dwinUserLoop(configured() && !recoveryNeeded ? &dwin : nullptr);
   delay(2);

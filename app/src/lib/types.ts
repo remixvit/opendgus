@@ -14,6 +14,7 @@ export interface Display {
   width: number;
   height: number;
   rotation: 0 | 90 | 180 | 270;
+  compact_cyrillic?: boolean;
   backlight?: number;
   standby?: Standby;
   [k: string]: any;

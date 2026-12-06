@@ -201,6 +201,7 @@ function SerialDeviceDialog({ onClose, onNetwork }: { onClose: () => void; onNet
   const [err, setErr] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [compareFiles, setCompareFiles] = useState(false);
+  const [includeFonts, setIncludeFonts] = useState(true);
   const [result, setResult] = useState<{ uploaded: string[]; skipped?: string[]; note?: string } | null>(null);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
 
@@ -248,7 +249,7 @@ function SerialDeviceDialog({ onClose, onNetwork }: { onClose: () => void; onNet
     }, 500);
     try {
       await useStore.getState().flushSave();
-      setResult(await api.tool("device_upload", { port, baud, confirm: true, compare_files: compareFiles }));
+      setResult(await api.tool("device_upload", { port, baud, confirm: true, compare_files: compareFiles, include_fonts: includeFonts }));
       remember(port, baud);
       setConfirm(false);
     } catch (e) { setErr(errText(e)); }
@@ -302,6 +303,10 @@ function SerialDeviceDialog({ onClose, onNetwork }: { onClose: () => void; onNet
         <div className="danger-zone">
           <h4><Icon name="warning" /> {t("device.uploadTitle")}</h4>
           <p>{t("device.uploadWarning")}</p>
+          <label className="check" title={t("device.includeFontsHint")}>
+            <input type="checkbox" checked={includeFonts} disabled={ports === null || !!busy}
+              onChange={e => setIncludeFonts(e.target.checked)} /> {t("device.includeFonts")}
+          </label>
           <label className="check" title={t("device.compareFilesHint")}>
             <input type="checkbox" checked={compareFiles} disabled={ports === null || !!busy} onChange={(e) => {
               const next = e.target.checked;

@@ -81,3 +81,28 @@ def test_clock_styling_and_timed_preview_are_available_in_agent_tools(tmp_path, 
     assert (p / "project.json").read_bytes() == snapshot and not (p / "build").exists()
     bad = run_tool(tools["render_page"], {"page": 1, "clock_time": "60:00:00"})
     assert not bad.ok
+
+
+def test_controller_driven_clock_uses_vps_and_can_be_previewed(tmp_path, monkeypatch):
+    monkeypatch.setattr(T.SESSION, "folder", None)
+    T.create_project(str(tmp_path / "esp_clock"), width=480, height=480)
+    for name in ("h", "m", "s"):
+        T.add_variable(name, type="uint16")
+    T.add_control(0, "analog_clock", 70, 70, 340, 340, props={
+        "source": "controller", "hour_var": "h", "minute_var": "m", "second_var": "s"
+    })
+    t = {tool.name: tool for tool in tool_defs()}
+    first = run_tool(t["render_page"], {"page": 0, "clock_time": "10:08:30", "scale": 1})
+    second = run_tool(t["render_page"], {"page": 0, "clock_time": "18:42:05", "scale": 1})
+    assert first.ok and second.ok, (first.text, second.text)
+    assert first.png and second.png and first.png != second.png
+    result = run_tool(t["build"], {})
+    assert result.ok, result.text
+    b = json.loads(result.text)
+    assert b["ok"], b["issues"]
+    d = Device.from_folder(b["out"])
+    untouched = d.render().tobytes()
+    d.tick(15000)
+    assert d.render().tobytes() == untouched
+    d.write_vp(int(b["variables"]["m"], 16), [180])
+    assert d.render().tobytes() != untouched

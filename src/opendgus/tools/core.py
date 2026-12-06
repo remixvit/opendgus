@@ -17,6 +17,7 @@ from pydantic import TypeAdapter
 
 from .. import widgets as W
 from ..compiler import BOOT_PAGE, MISSING_BOOT_PAGE, compile_project
+from ..device import font_upload
 from ..formats import spec as S
 from ..formats import specs as _specs  # noqa: F401
 from ..model import Background, Control, Display, Element, Page, Project, Standby, Theme, Variable
@@ -182,18 +183,23 @@ def get_project(page: Optional[int] = None) -> dict:
 
 def set_display(profile: str = "", width: int = 0, height: int = 0, rotation: Optional[int] = None,
                 backlight: Optional[int] = None, baud: Optional[int] = None, standby_enabled: Optional[bool] = None,
-                standby_level: Optional[int] = None, standby_timeout_s: Optional[int] = None) -> dict:
+                standby_level: Optional[int] = None, standby_timeout_s: Optional[int] = None,
+                compact_cyrillic: Optional[bool] = None) -> dict:
     """Change the target display (profile or width/height) and device options. Existing layout is not rescaled.
     standby_*: auto-dim done by the display itself (backlight standby_level % after standby_timeout_s seconds
-    without a touch, max 655 s; a touch wakes it)."""
+    without a touch, max 655 s; a touch wakes it).
+    compact_cyrillic shrinks runtime Cyrillic font banks and normalizes unsupported punctuation.
+    When changing it, rebuild both the display and the ESP bridge controller; no hardware settings change."""
     with SESSION.lock:
         p = SESSION.load()
         keep = p.display.standby
+        keep_cyrillic = p.display.compact_cyrillic
         if profile:
             p.display = Display.from_profile(profile)
         elif width and height:
             p.display = Display.custom(width, height)
         p.display.standby = keep
+        p.display.compact_cyrillic = keep_cyrillic if compact_cyrillic is None else compact_cyrillic
         for k, v in (("rotation", rotation), ("backlight", backlight), ("baud", baud)):
             if v is not None:
                 setattr(p.display, k, v)
@@ -624,6 +630,19 @@ def render_page(page: int = 0, scale: float = 0.5, outlines: bool = False, clock
                 raise ToolError(f"clock preview build failed: {[str(i) for i in r.issues][:5]}")
             dev = Device.from_folder(r.out_dir, rtc=rtc)
             dev.set_page(page)
+            for clock in clocks:
+                if clock.type != "analog_clock":
+                    continue
+                props = W.get("analog_clock").props(clock)
+                if props.source != "controller":
+                    continue
+                hour = (rtc.hour % 12) * 60 + rtc.minute
+                minute = rtc.minute * 12 + rtc.second // 5
+                pairs = [(props.hour_var, hour), (props.minute_var, minute)]
+                if props.second_hand:
+                    pairs.append((props.second_var, rtc.second * 12))
+                for name, angle in pairs:
+                    dev.write_vp(r.vps[name], [angle])
             img = dev.render()
         settings = {c.id: W.get("analog_clock").props(c).model_dump() for c in clocks if c.type == "analog_clock"}
         clock_summary = f"Simulated {clock_time}, page {page}. Clock settings: {json.dumps(settings)}. "
@@ -653,10 +672,13 @@ def validate() -> dict:
 
 
 def build() -> dict:
-    """Compile the project into <project>/build/DWIN_SET (files for the SD card or UART upload) + vars.h."""
-    p = SESSION.load()
-    r = compile_project(p, SESSION.require())
-    return {"ok": r.ok, "out": str(r.out_dir), "files": r.files, "issues": [str(i) for i in r.issues],
+    """Compile into build/DWIN_SET. Result fonts reports added, changed, and removed fonts vs the previous local build.
+    This does not tell you whether the fonts have been installed on the physical display."""
+    with SESSION.lock:
+        p = SESSION.load()
+        r = compile_project(p, SESSION.require())
+    return {"ok": r.ok, "out": str(r.out_dir), "files": r.files, "fonts": r.fonts,
+            "issues": [str(i) for i in r.issues],
             "variables": {k: f"0x{v:04X}" for k, v in r.vps.items()}}
 
 
@@ -964,10 +986,16 @@ def device_info(port: str, baud: int = 115200) -> dict:
 UPLOAD_PROGRESS: dict = {"phase": "idle"}
 
 
-def device_upload(port: str, confirm: bool = False, baud: int = 115200, compare_files: bool = False) -> dict:
-    """Build and upload the project to a display over UART (DWIN AllTool timing), then reset it.
-    Set compare_files=True to read back assets first and skip byte-identical files; slower over UART.
+def device_upload(port: str, confirm: bool = False, baud: int = 115200,
+                  compare_files: bool = False, include_fonts: bool = True) -> dict:
+    """Build and upload over UART. Set include_fonts=False to omit fonts explicitly.
+    Set compare_files=True to read back eligible assets and skip byte-identical files.
     This overwrites the display's flash: only call with confirm=True after the user agreed."""
+    with SESSION.lock:
+        return _device_upload(port, confirm, baud, compare_files, include_fonts)
+
+
+def _device_upload(port, confirm, baud, compare_files, include_fonts) -> dict:
     if not confirm:
         raise ToolError("device_upload overwrites the display; ask the user, then call again with confirm=True")
     import time
@@ -994,6 +1022,9 @@ def device_upload(port: str, confirm: bool = False, baud: int = 115200, compare_
             to_write = []
             can_read = compare_files
             for name, f, data in blobs:
+                if not include_fonts and font_upload.is_font(name):
+                    skipped.append(name)
+                    continue
                 # Verify assets against this screen, not against a prior upload to a possibly reused COM port.
                 # Do all reads before pausing the GUI so there are no long checks between flash writes.
                 if can_read and f["slot"] >= 16 and name.lower().endswith((".icl", ".hzk", ".dzk", ".gtf")):
@@ -1008,6 +1039,8 @@ def device_upload(port: str, confirm: bool = False, baud: int = 115200, compare_
                         d.port.reset_input_buffer()
                 to_write.append((name, f, data))
             total = sum(-(-len(data) // dl.BLOCK_SIZE) * dl.BLOCK_SIZE for *_, data in to_write)
+            # USB cannot identify whether this is a display previously updated through a bridge.
+            font_upload.invalidate()
             status("pause", total=total, file=None)
             d.write_words(0x00FC, [0x55AA, 0x5AA5])
             time.sleep(2.0)
@@ -1064,6 +1097,34 @@ def esp_network_info(host: str) -> dict:
         raise ToolError(str(e)) from e
 
 
+def esp_set_display_page(host: str, page: int) -> dict:
+    """Show a page from the current project on the paired physical DWIN. Only when asked to switch the device; no firmware changes."""
+    from ..device.esp_network import EspBridge, EspNetworkError
+    project = SESSION.load()
+    if not any(p.id == page for p in project.pages):
+        raise ToolError("That page is not in the current project.")
+    try:
+        with EspBridge(host) as bridge:
+            if not bridge.info().get("dwin_control"):
+                raise ToolError("Update the ESP bridge to enable page switching.")
+            return {"dwin_page": bridge.set_page(page)}
+    except EspNetworkError as e:
+        raise ToolError(str(e)) from e
+
+
+def esp_read_display_rtc(host: str) -> dict:
+    """Read four raw DWIN RTC words through a paired ESP. Does not set the clock or write to flash."""
+    from ..device.esp_network import EspBridge, EspNetworkError
+    try:
+        with EspBridge(host) as bridge:
+            if not bridge.info().get("dwin_control"):
+                raise ToolError("Update the ESP bridge to enable RTC diagnostics.")
+            words = bridge.read_rtc()
+            return {"rtc_words": [f"{word:04X}" for word in words]}
+    except EspNetworkError as e:
+        raise ToolError(str(e)) from e
+
+
 def _esp_progress(operation) -> dict:
     import time
     from ..device.esp_network import EspNetworkError
@@ -1085,10 +1146,29 @@ def _esp_progress(operation) -> dict:
     return result
 
 
-def esp_upload_display(host: str, confirm: bool = False) -> dict:
-    """Build and stream the current project to the paired ESP's attached DWIN display over LAN.
-    Requires explicit user approval to write to this physical display; then pass confirm=True.
-    Does not write T5LCFG.CFG, compare files, or replace the ESP application."""
+def esp_display_font_status(host: str) -> dict:
+    """Suggest whether to include fonts based on the last build and this bridge's last successful upload."""
+    from ..device import esp_network as net
+    with SESSION.lock:
+        p = SESSION.load()
+        fonts = font_upload.prior_fonts(SESSION.require() / "build" / "manifest.json")
+        try:
+            target = net.display_receipt_id(host)
+        except net.EspNetworkError as e:
+            raise ToolError(str(e)) from e
+        return {"fonts_current": fonts is not None and font_upload.matches(target, p.display.flash_mb, fonts)}
+
+
+def esp_upload_display(host: str, confirm: bool = False, include_fonts: Optional[bool] = None) -> dict:
+    """Build and stream DWIN assets over LAN with explicit user approval (confirm=True).
+    Default: skip fonts only if they match the last successful upload through this paired bridge.
+    Pass include_fonts=True to force writing fonts or False to omit them explicitly.
+    Does not write T5LCFG.CFG or replace the ESP application."""
+    with SESSION.lock:
+        return _esp_upload_display(host, confirm, include_fonts)
+
+
+def _esp_upload_display(host, confirm, include_fonts) -> dict:
     from ..device import esp_network as net
     if confirm is not True:
         raise ToolError("esp_upload_display overwrites the display; ask the user, then confirm=True")
@@ -1102,10 +1182,26 @@ def esp_upload_display(host: str, confirm: bool = False) -> dict:
         compiling = compile_project(p, SESSION.require())
         if not compiling.ok:
             raise ToolError(f"build failed: {[str(i) for i in compiling.issues]}")
-        plan = net.display_plan(compiling.out_dir, compiling.files, p.display.flash_mb)
-        net.upload_display(host, plan, p.display.flash_mb, status)
+        flash_mb = p.display.flash_mb
+        plan = net.display_plan(compiling.out_dir, compiling.files, flash_mb)
+        fonts = font_upload.font_manifest(compiling.files)
+        target = net.display_receipt_id(host)
+        matched = font_upload.matches(target, flash_mb, fonts)
+        should_write_fonts = not matched if include_fonts is None else include_fonts
+        skipped = [asset.name for asset in plan if not should_write_fonts and font_upload.is_font(asset.name)]
+        plan = [asset for asset in plan if asset.name not in skipped]
+        font_upload.invalidate(target)  # any interrupted write leaves the target unknown
+        net.upload_display(host, plan, flash_mb, status)
+        fonts_current = False
+        if should_write_fonts or matched or not fonts:
+            try:
+                font_upload.remember(target, flash_mb, fonts)
+                fonts_current = True
+            except OSError:
+                pass  # flashing succeeded; next upload conservatively includes fonts
         return {"uploaded": [f"{f.name} -> slot {f.slot} ({f.size} bytes)" for f in plan],
-                "skipped": [], "note": "T5LCFG.CFG is not uploaded over the ESP bridge."}
+                "skipped": skipped, "fonts": compiling.fonts, "fonts_current": fonts_current,
+                "note": "T5LCFG.CFG is not uploaded over the ESP bridge."}
 
     return _esp_progress(run)
 
@@ -1166,11 +1262,12 @@ TOOLS = [list_display_profiles, decode_display_part_number, list_widgets, get_wi
          device_set_standby, list_controller_boards, list_controller_samples, generate_controller_project,
          read_controller_file, write_controller_file, compile_controller, generate_esp_bridge_project,
          compile_esp_bridge_project, controller_toolchain, flash_controller,
-         create_controller_sample, esp_network_info, esp_upload_display, esp_ota_update]
+         create_controller_sample, esp_network_info, esp_set_display_page, esp_read_display_rtc, esp_display_font_status, esp_upload_display, esp_ota_update]
 
 READ_ONLY = {"list_display_profiles", "decode_display_part_number", "list_widgets", "get_widget_schema",
              "list_dgus_controls", "search_icons", "list_templates", "list_presets", "get_project", "render_page", "validate",
              "list_serial_ports", "device_info", "device_read_variable", "emulator_state",
-             "list_controller_boards", "list_controller_samples", "read_controller_file", "controller_toolchain", "esp_network_info"}
+             "list_controller_boards", "list_controller_samples", "read_controller_file", "controller_toolchain", "esp_network_info",
+             "esp_display_font_status"}
 DESTRUCTIVE = {"delete_page", "delete_item", "delete_variable", "apply_template", "device_upload",
                "flash_controller", "esp_upload_display", "esp_ota_update"}

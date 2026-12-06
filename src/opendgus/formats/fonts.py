@@ -6,7 +6,7 @@ import struct
 from functools import lru_cache
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from .text_vp import CYRILLIC_GLYPHS
+from .text_vp import COMPACT_GLYPHS, CYRILLIC_GLYPHS
 
 # ---------------------------------------------------------------------------
 # Matrix (1-bit) fonts: HZK / DZK / BIN.  Glyph = ceil(w/8)*h bytes, row-major, MSB = leftmost pixel,
@@ -100,13 +100,13 @@ def build_ascii0(font_path: str, sizes=range(4, 65), threshold: int = 1) -> byte
 
 
 @lru_cache(maxsize=16)
-def build_cyrillic_font(font_path: str, w: int, h: int) -> bytes:
+def build_cyrillic_font(font_path: str, w: int, h: int, compact: bool = False) -> bytes:
     """Headerless Unicode mode-5 matrix. Glyphs use their actual UTF-16 code-unit indices."""
     from PIL import Image, ImageDraw, ImageFont
 
     if w < 4 or h < 8 or h % 2:
         raise ValueError("Cyrillic font cells need width >= 4 and an even height >= 8")
-    chars = sorted(CYRILLIC_GLYPHS)
+    chars = sorted(COMPACT_GLYPHS if compact else CYRILLIC_GLYPHS)
     for size in range(min(h, 2 * w), 0, -1):
         font = ImageFont.truetype(font_path, size)
         bounds = {ch: font.getbbox(ch, anchor="ls") for ch in chars}
