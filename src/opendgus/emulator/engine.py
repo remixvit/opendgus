@@ -26,6 +26,7 @@ import datetime as _dt
 import io
 import json
 import math
+import re
 import struct
 from array import array
 from dataclasses import dataclass
@@ -38,6 +39,8 @@ from ..formats import controls as C
 from ..formats import icl as ICL
 from ..formats import spec as S
 from ..formats import specs as _specs  # noqa: F401  (registers the control specs)
+from ..formats.fonts import glyph_bytes, paint_cyrillic_text
+from ..formats.text_vp import COMPACT_GLYPHS, CYRILLIC_GLYPHS, unicode_text_bytes
 
 # ------------------------------------------------------------------ constants
 
@@ -225,6 +228,7 @@ class Device:
 
     def load(self) -> None:
         self.libs: dict[int, IconLib] = {}
+        self.cyrillic_fonts: dict[int, tuple[int, int, bytes]] = {}
         self.touch: list[Ctl] = []
         self.show: dict[int, list[Ctl]] = {}
         self.init_image = b""
@@ -235,6 +239,15 @@ class Device:
             try:
                 if ext == ".ICL" and n is not None:
                     self.libs[n] = IconLib(p)
+                elif ext == ".HZK" and n is not None:
+                    match = re.fullmatch(r"\d+_cyrillic_(\d{1,2})x(\d{1,3})", p.stem)
+                    if match:
+                        w, h = map(int, match.groups())
+                        sizes = {(max(map(ord, glyphs)) + 1) * glyph_bytes(w, h)
+                                 for glyphs in (CYRILLIC_GLYPHS, COMPACT_GLYPHS)}
+                        if not (4 <= w <= 64 and 8 <= h <= 128 and h % 2 == 0 and p.stat().st_size in sizes):
+                            raise ValueError("invalid generated Cyrillic matrix dimensions or file size")
+                        self.cyrillic_fonts[n] = w, h, p.read_bytes()
                 elif ext == ".BIN" and n == 13:
                     self.touch = [self._ctl(r, i, "touch") for i, r in enumerate(C.parse_13(p.read_bytes()))]
                     self.touch = [t for t in self.touch if t]
@@ -272,13 +285,19 @@ class Device:
         self.width, self.height = W, H
         # manifest.json written by the compiler next to DWIN_SET
         self.variables: dict[str, int] = {}
+        self.unicode_text: dict[str, int] = {}
+        self.compact_cyrillic = False
         self.press_pages: dict[int, int] = {}
         man = self.folder.parent / "manifest.json"
         if man.exists():
             try:
                 m = json.loads(man.read_text(encoding="utf-8"))
+                self.compact_cyrillic = m.get("display", {}).get("compact_cyrillic") is True
                 self.variables = {k: int(v, 0) if isinstance(v, str) else int(v)
                                   for k, v in m.get("variables", {}).items()}
+                self.unicode_text = {k: v for k, v in m.get("unicode_text", {}).items()
+                                     if k in self.variables and type(v) is int and 1 <= v <= 255
+                                     and 0x1000 <= self.variables[k] <= 0x10000 - v}
                 self.press_pages = {int(k): int(v) for k, v in m.get("press_pages", {}).items()}
             except Exception as e:
                 self.warnings.append(f"manifest.json: {e}")
@@ -430,12 +449,20 @@ class Device:
         enabled, on, idle, _ = self.standby_config()
         return idle if self.dimmed() else (on if enabled else self.brightness)
 
-    def var(self, name: str, signed: bool = True) -> int:
+    def var(self, name: str, signed: bool = True) -> int | str:
         """Value of a project variable (needs build/manifest.json)."""
-        return self.word(self.variables[name], signed)
+        addr = self.variables[name]
+        if name in self.unicode_text:
+            return self._decode_text(self._text_bytes(addr, self.unicode_text[name] * 2), 5)
+        return self.word(addr, signed)
 
-    def set_var(self, name: str, value: int) -> None:
-        self.write_vp(self.variables[name], int(value) & 0xFFFF)
+    def set_var(self, name: str, value: int | str) -> None:
+        if name in self.unicode_text:
+            raw = unicode_text_bytes(str(value), self.unicode_text[name], self.compact_cyrillic)
+            self.write_vp(self.variables[name], [int.from_bytes(raw[i:i + 2], "big")
+                                                for i in range(0, len(raw), 2)])
+        else:
+            self.write_vp(self.variables[name], int(value) & 0xFFFF)
 
     def _fetch(self, addr: int, mode: int, signed: bool = True) -> int:
         w = self.vp[addr & 0xFFFF]
@@ -1195,9 +1222,14 @@ class Device:
         t = self.rtc()
         for name, deg in (("hour", (t.hour % 12 + t.minute / 60) * 30), ("minute", t.minute * 6 + t.second / 10),
                           ("second", t.second * 6)):
-            im = self.icon(v["icon_lib"], v[f"icon_{name}"])
+            number = v[f"icon_{name}"]
+            if number == 0xFFFF:    # disabled hand, per DWIN DGUS II §7.14.3
+                continue
+            im = self.icon(v["icon_lib"], number)
             if im is not None:
-                self._rotated(img, im, v[f"{name}_cx"], v[f"{name}_cy"], v["x"], v["y"], deg)
+                # Clock hands are cut out from a near-black JPEG matte, not rotated rectangles.
+                self._rotated(img, im, v[f"{name}_cx"], v[f"{name}_cy"], v["x"], v["y"], deg,
+                              mode=0, filter_set=6)
 
     # -- numbers and text
 
@@ -1220,7 +1252,6 @@ class Device:
         self._cells(img, x, v["y"], text + unit, cw, ch, rgb565(v["color"]))
 
     def _draw_text_display(self, img, v, c) -> None:
-        self._approx("text_display")
         text = self._decode_text(self._text_bytes(v["vp"], v["text_len"]), v["encode_mode"])
         cw, ch = max(1, v["font_x"]), max(1, v["font_y"])
         x1, y1, x2, y2 = v["x1"], v["y1"], v["x2"], v["y2"]
@@ -1228,6 +1259,13 @@ class Device:
             x1, x2 = v["x"], self.width
         if y2 <= y1:
             y1, y2 = v["y"], self.height
+        matrix = self.cyrillic_fonts.get(v["font1"])
+        if v["encode_mode"] == 5 and matrix and matrix[:2] == (cw, ch):
+            left, top = max(v["x"], x1), max(v["y"], y1)
+            paint_cyrillic_text(img, text, matrix[2], (left, top, x2 - left, y2 - top),
+                                (cw, ch), rgb565(v["color"]), v["h_align"])
+            return
+        self._approx("text_display")
         lines, cur, curw = [], "", 0
         maxw = x2 - max(v["x"], x1)
         for chr_ in text:

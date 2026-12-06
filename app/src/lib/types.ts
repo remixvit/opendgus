@@ -14,6 +14,7 @@ export interface Display {
   width: number;
   height: number;
   rotation: 0 | 90 | 180 | 270;
+  compact_cyrillic?: boolean;
   backlight?: number;
   standby?: Standby;
   [k: string]: any;
@@ -47,6 +48,7 @@ export interface Variable {
   vp: number | null;
   init: number | string;
   length: number;
+  text_encoding?: "utf-16-be" | null;
   decimals: number;
   doc: string;
 }

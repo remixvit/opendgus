@@ -120,6 +120,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       )}
       <p className="muted small">{t("settings.dimHint")}</p>
 
+      <Row label={t("settings.compactCyrillic")}><Switch checked={d.compact_cyrillic === true}
+        onChange={(v) => setDisplay({ compact_cyrillic: v }, "compact_cyrillic")} /></Row>
+      <p className="muted small">{t("settings.compactCyrillicHint")}</p>
+
       <h4 className="group-title"><Icon name="image" size={14} /> {t("settings.screensaver")}</h4>
       <div className="saver-box">
         <div className="saver-thumb" style={{ aspectRatio: `${d.width} / ${d.height}` }}>

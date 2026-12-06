@@ -16,7 +16,8 @@ from typing import Any, Literal, Optional
 from pydantic import TypeAdapter
 
 from .. import widgets as W
-from ..compiler import compile_project
+from ..compiler import BOOT_PAGE, MISSING_BOOT_PAGE, compile_project
+from ..device import font_upload
 from ..formats import spec as S
 from ..formats import specs as _specs  # noqa: F401
 from ..model import Background, Control, Display, Element, Page, Project, Standby, Theme, Variable
@@ -182,18 +183,23 @@ def get_project(page: Optional[int] = None) -> dict:
 
 def set_display(profile: str = "", width: int = 0, height: int = 0, rotation: Optional[int] = None,
                 backlight: Optional[int] = None, baud: Optional[int] = None, standby_enabled: Optional[bool] = None,
-                standby_level: Optional[int] = None, standby_timeout_s: Optional[int] = None) -> dict:
+                standby_level: Optional[int] = None, standby_timeout_s: Optional[int] = None,
+                compact_cyrillic: Optional[bool] = None) -> dict:
     """Change the target display (profile or width/height) and device options. Existing layout is not rescaled.
     standby_*: auto-dim done by the display itself (backlight standby_level % after standby_timeout_s seconds
-    without a touch, max 655 s; a touch wakes it)."""
+    without a touch, max 655 s; a touch wakes it).
+    compact_cyrillic shrinks runtime Cyrillic font banks and normalizes unsupported punctuation.
+    When changing it, rebuild both the display and the ESP bridge controller; no hardware settings change."""
     with SESSION.lock:
         p = SESSION.load()
         keep = p.display.standby
+        keep_cyrillic = p.display.compact_cyrillic
         if profile:
             p.display = Display.from_profile(profile)
         elif width and height:
             p.display = Display.custom(width, height)
         p.display.standby = keep
+        p.display.compact_cyrillic = keep_cyrillic if compact_cyrillic is None else compact_cyrillic
         for k, v in (("rotation", rotation), ("backlight", backlight), ("baud", baud)):
             if v is not None:
                 setattr(p.display, k, v)
@@ -228,16 +234,29 @@ def set_theme(colors: Optional[dict[str, str]] = None, font: str = "", radius: O
 
 def set_screensaver(image: str = "", enabled: Optional[bool] = None, timeout_s: Optional[int] = None,
                     frame_ms: Optional[int] = None, wake_page: Optional[int] = None,
-                    brightness: Optional[int] = None, remove: bool = False) -> dict:
+                    brightness: Optional[int] = None, remove: bool = False, page: Optional[int] = None) -> dict:
     """Screensaver shown by the controller after timeout_s without a touch (a touch goes back). image: assets/...
-    picture or animated GIF (absolute paths are copied in); it (re)builds the screensaver page(s). wake_page -1 =
+    picture or animated GIF (absolute paths are copied in); it builds screensaver pages. For an authored page
+    with analog_clock, pass page=<id> instead of image. Do not use page 0. wake_page -1 =
     back to the page that was showing; brightness -1 = unchanged. remove=True deletes the pages. The stock display
     firmware cannot do this alone: generate_controller_project adds the code."""
     from .. import screensaver as SS
     with SESSION.lock:
         p = SESSION.load()
+        if page is not None and (remove or image):
+            raise ToolError("Choose an existing screensaver page or an image, not both.")
         if remove:
             SS.remove(p)
+        elif page is not None:
+            if page == 0:
+                raise ToolError("Page 0 is the boot page. Add a separate screensaver page.")
+            p.page(page)
+            old = p.screensaver
+            if old.source and page in [old.page, *old.frame_pages]:
+                raise ToolError("Choose a normal page, not a generated animation frame.")
+            SS.remove(p)
+            p.screensaver.page = page
+            p.screensaver.enabled = True
         elif image:
             try:
                 SS.apply(p, SESSION.require(), image, timeout_s=timeout_s, frame_ms=frame_ms,
@@ -255,7 +274,7 @@ def set_screensaver(image: str = "", enabled: Optional[bool] = None, timeout_s: 
             if brightness is not None:
                 ss["brightness"] = None if brightness == -1 else brightness
         if ss["enabled"] and ss["page"] is None:
-            raise ToolError("no screensaver page yet: pass image='assets/...' first")
+            raise ToolError("no screensaver page yet: pass page=<id> or image='assets/...' first")
         p.screensaver = type(p.screensaver).model_validate(ss)
         if not image and frame_ms is not None and p.screensaver.page is not None:
             for c in p.page(p.screensaver.page).controls:
@@ -275,14 +294,16 @@ def set_screensaver(image: str = "", enabled: Optional[bool] = None, timeout_s: 
 # ======================================================================= variables
 
 def add_variable(name: str, type: Literal["int16", "uint16", "int32", "uint32", "text", "bits"] = "int16",
-                 init: Any = 0, decimals: int = 0, length: int = 16, doc: str = "", vp: Optional[int] = None) -> dict:
+                 init: Any = 0, decimals: int = 0, length: int = 16, doc: str = "", vp: Optional[int] = None,
+                 text_encoding: Optional[Literal["utf-16-be"]] = None) -> dict:
     """Add a named variable (the data shared with the MCU). VP address is auto-allocated unless `vp` is given.
-    decimals: fixed-point display (value 215 with decimals=1 shows 21.5)."""
+    decimals: fixed-point display (value 215 with decimals=1 shows 21.5). For Unicode Live text
+    pass text_encoding="utf-16-be"; length then counts 16-bit words."""
     with SESSION.lock:
         p = SESSION.load()
         if any(v.name == name for v in p.variables):
             raise ToolError(f"variable {name!r} exists")
-        p.variables.append(Variable(name=name, type=type, init=init, decimals=decimals, length=length, doc=doc, vp=vp))
+        p.variables.append(Variable(name=name, type=type, init=init, decimals=decimals, length=length, doc=doc, vp=vp, text_encoding=text_encoding))
         SESSION.save(p)
         return {"name": name, "vp": f"0x{p.allocate_vps()[name]:04X}"}
 
@@ -316,7 +337,8 @@ def delete_variable(name: str) -> dict:
 
 def add_page(name: str = "", id: Optional[int] = None, background: str = "background",
              background_gradient: Optional[list[str]] = None) -> dict:
-    """Add a page. id defaults to the next free number. background is a colour or theme token."""
+    """Add a page. id defaults to the next free number. DWIN starts on page 0; put the home screen there.
+    background is a colour or theme token."""
     with SESSION.lock:
         p = SESSION.load()
         pid = id if id is not None else max((pg.id for pg in p.pages), default=-1) + 1
@@ -404,6 +426,56 @@ def add_control(page: int, type: str, x: int, y: int, w: int, h: int, var: Optio
         return {"id": c.id, "page": page}
 
 
+def add_page_items(page: int, elements: Optional[list[dict]] = None,
+                   controls: Optional[list[dict]] = None) -> dict:
+    """Add multiple elements and controls to one page in one atomic save (max 48 items).
+    Elements use add_element's element shape. Controls use add_control's fields without page:
+    {"type":"button","x":12,"y":20,"w":100,"h":48,"var":"key","props":{"label":"Next"}}.
+    Create referenced variables beforehand. Returns ids in input order.
+    If any item is invalid, nothing is saved. Retry the group with that item corrected."""
+    n = len(elements or []) + len(controls or [])
+    if not 1 <= n <= 48:
+        raise ToolError("Provide 1 to 48 elements and controls.")
+    with SESSION.lock:
+        p = SESSION.load()
+        pg = p.page(page)
+        pending_elements, pending_controls = [], []
+        for i, item in enumerate(elements or []):
+            try:
+                if "id" in item:
+                    raise ValueError("Do not supply an id for a new element.")
+                pending_elements.append(_ELEMENT.validate_python(item))
+            except (ValueError, TypeError, KeyError) as e:
+                raise ToolError(f"elements[{i}]: {e}") from e
+        for i, item in enumerate(controls or []):
+            try:
+                if "id" in item:
+                    raise ValueError("Do not supply an id for a new control.")
+                c = Control.model_validate(item)
+                if c.type.startswith("raw:"):
+                    if c.type[4:] not in S.REGISTRY:
+                        raise ValueError("Unknown raw control; see list_dgus_controls.")
+                else:
+                    w = W.WIDGETS.get(c.type)
+                    if w is None:
+                        raise ValueError("Unknown widget; see list_widgets.")
+                    w.props_model.model_validate(c.props)
+                    if not c.var and w.needs_var:
+                        raise ValueError(f"{c.type} needs a variable.")
+                    if c.var and w.needs_var and p.variable(c.var).type not in w.var_types:
+                        raise ValueError(f"{c.type} needs a variable of type {', '.join(w.var_types)}.")
+                if c.var:
+                    p.variable(c.var)
+                pending_controls.append(c)
+            except (ValueError, TypeError, KeyError) as e:
+                raise ToolError(f"controls[{i}]: {e}") from e
+        pg.elements.extend(pending_elements)
+        pg.controls.extend(pending_controls)
+        SESSION.save(p)
+        return {"page": page, "elements": [el.id for el in pending_elements],
+                "controls": [c.id for c in pending_controls]}
+
+
 def list_presets() -> list[dict]:
     """Reusable groups saved in this project; use apply_preset to place one on a page."""
     return [{"name": preset.name, "width": preset.width, "height": preset.height,
@@ -456,9 +528,18 @@ def update_item(id: str, changes: dict) -> dict:
         p = SESSION.load()
         pg, it = p.find(id)
         data = it.model_dump()
-        if "props" in changes and isinstance(it, Control):
-            data["props"] = {**data["props"], **changes["props"]}
-            changes = {k: v for k, v in changes.items() if k != "props"}
+        if isinstance(it, Control):
+            changes = dict(changes)
+            props = changes.pop("props", {})
+            if not isinstance(props, dict):
+                raise ToolError("changes.props must be an object with widget properties.")
+            widget_type = changes.get("type", it.type)
+            spec = W.WIDGETS.get(widget_type) if isinstance(widget_type, str) else None
+            # A known widget property at the top level is unambiguous if Control has no such field.
+            known = spec.props_model.model_fields if spec else {}
+            aliases = {k: changes.pop(k) for k in list(changes)
+                       if k in known and k not in Control.model_fields}
+            data["props"] = {**data["props"], **aliases, **props}
         data.update(changes)
         new = type(it).model_validate(data)
         if isinstance(new, Control) and not new.type.startswith("raw:"):
@@ -514,15 +595,61 @@ def arrange(ids: list[str], mode: Literal["left", "right", "top", "bottom", "cen
 
 # ======================================================================= render / validate / build
 
-def render_page(page: int = 0, scale: float = 0.5, outlines: bool = False) -> ToolImage:
+def render_page(page: int = 0, scale: float = 0.5, outlines: bool = False, clock_time: Optional[str] = None) -> ToolImage:
     """Render a page as it will look on the display (PNG). Use this to check your design. scale<1 saves tokens.
-    outlines=True draws touch areas (yellow) and dynamic controls (magenta) with their ids."""
+    outlines=True draws touch areas and IDs. For an analog_clock use clock_time="10:08:30"
+    to preview the actual rendered hands, live fields and dial from an isolated emulator.
+    Do this before judging clock appearance; plain render_page shows only the static artwork.
+    The simulated time is not written to the project, running emulator, or device."""
     from PIL import ImageDraw
     p = SESSION.load()
-    r = compile_project(p, SESSION.require(), write=False)
-    if page not in r.pages:
-        raise ToolError(f"page {page} not rendered; issues: {[str(i) for i in r.issues][:5]}")
-    img = r.pages[page].copy()
+    clock_summary = ""
+    if clock_time is None:
+        r = compile_project(p, SESSION.require(), write=False)
+        if page not in r.pages:
+            raise ToolError(f"page {page} not rendered; issues: {[str(i) for i in r.issues][:5]}")
+        img = r.pages[page].copy()
+    else:
+        from datetime import datetime
+        from tempfile import TemporaryDirectory
+        from ..emulator import Device
+        parts = clock_time.split(":")
+        if len(parts) != 3 or any(len(x) != 2 or not x.isascii() or not x.isdecimal() for x in parts):
+            raise ToolError('clock_time must be HH:MM:SS, e.g. "10:08:30".')
+        try:
+            rtc = datetime(2026, 1, 1, *map(int, parts))
+        except ValueError as e:
+            raise ToolError("Invalid clock_time: use a valid 24-hour time.") from e
+        pg = p.page(page)
+        clocks = [c for c in pg.controls if c.visible and c.type in {"analog_clock", "raw:analog_clock"}]
+        if not clocks:
+            raise ToolError("This page has no visible analog clock. Use ordinary render_page.")
+        with TemporaryDirectory(prefix="opendgus-clock-") as temp:
+            r = compile_project(p, SESSION.require(), out_dir=Path(temp) / "DWIN_SET")
+            if not r.ok:
+                raise ToolError(f"clock preview build failed: {[str(i) for i in r.issues][:5]}")
+            dev = Device.from_folder(r.out_dir, rtc=rtc)
+            dev.set_page(page)
+            for clock in clocks:
+                if clock.type != "analog_clock":
+                    continue
+                props = W.get("analog_clock").props(clock)
+                if props.source != "controller":
+                    continue
+                hour = (rtc.hour % 12) * 60 + rtc.minute
+                minute = rtc.minute * 12 + rtc.second // 5
+                pairs = [(props.hour_var, hour), (props.minute_var, minute)]
+                if props.second_hand:
+                    pairs.append((props.second_var, rtc.second * 12))
+                for name, angle in pairs:
+                    dev.write_vp(r.vps[name], [angle])
+            img = dev.render()
+        settings = {c.id: W.get("analog_clock").props(c).model_dump() for c in clocks if c.type == "analog_clock"}
+        clock_summary = f"Simulated {clock_time}, page {page}. Clock settings: {json.dumps(settings)}. "
+        labels = [c.var for c in pg.controls if c.visible and c.type == "live_text" and c.var
+                  and p.variable(c.var).init == 0]
+        if labels:
+            clock_summary += "Live text defaults to literal 0: " + ", ".join(labels) + ". Use an empty string or a meaningful label. "
     if outlines:
         d = ImageDraw.Draw(img)
         for c in p.page(page).controls:
@@ -532,11 +659,11 @@ def render_page(page: int = 0, scale: float = 0.5, outlines: bool = False) -> To
             if hasattr(e, "w"):
                 d.text((e.x + 3, e.y + e.h - 12), e.id, fill=(255, 255, 0))
     issues = [str(i) for i in r.issues]
-    return ToolImage(_png(img, scale), "issues: " + "; ".join(issues) if issues else "no issues")
+    return ToolImage(_png(img, scale), clock_summary + ("issues: " + "; ".join(issues) if issues else "no issues"))
 
 
 def validate() -> dict:
-    """Compile in memory and report errors/warnings (off-screen controls, missing variables, overlaps, flash)."""
+    """Compile in memory and report errors/warnings (including missing boot page 0). Fix warnings before shipping."""
     p = SESSION.load()
     r = compile_project(p, SESSION.require(), write=False)
     return {"ok": r.ok, "issues": [str(i) for i in r.issues], "pages": sorted(r.pages), "icons": r.icon_count,
@@ -545,10 +672,13 @@ def validate() -> dict:
 
 
 def build() -> dict:
-    """Compile the project into <project>/build/DWIN_SET (files for the SD card or UART upload) + vars.h."""
-    p = SESSION.load()
-    r = compile_project(p, SESSION.require())
-    return {"ok": r.ok, "out": str(r.out_dir), "files": r.files, "issues": [str(i) for i in r.issues],
+    """Compile into build/DWIN_SET. Result fonts reports added, changed, and removed fonts vs the previous local build.
+    This does not tell you whether the fonts have been installed on the physical display."""
+    with SESSION.lock:
+        p = SESSION.load()
+        r = compile_project(p, SESSION.require())
+    return {"ok": r.ok, "out": str(r.out_dir), "files": r.files, "fonts": r.fonts,
+            "issues": [str(i) for i in r.issues],
             "variables": {k: f"0x{v:04X}" for k, v in r.vps.items()}}
 
 
@@ -585,7 +715,7 @@ def emulator_start(page: int = 0, scale: float = 0.5) -> ToolImage:
 def _emu_vars(dev) -> dict:
     out = {}
     for v in SESSION.load().variables:
-        if v.type != "text":
+        if v.type != "text" or v.is_unicode_text:
             try:
                 out[v.name] = dev.var(v.name)
             except Exception:
@@ -605,8 +735,8 @@ def emulator_tap(x: int, y: int, hold_ms: int = 0, scale: float = 0.5) -> ToolIm
                                             default=str))
 
 
-def emulator_set_variable(name: str, value: int, scale: float = 0.5) -> ToolImage:
-    """Set a variable in the emulator as the MCU would (e.g. a sensor value) and return a screenshot."""
+def emulator_set_variable(name: str, value: int | str, scale: float = 0.5) -> ToolImage:
+    """Set a numeric or Cyrillic live text variable as the MCU would and return a screenshot."""
     dev = _emu()
     dev.set_var(name, value)
     dev.tick(40)
@@ -713,7 +843,8 @@ def read_controller_file(path: str = "", board: str = "") -> dict:
         raise ToolError(f"no file {rel!r} in {root} (call generate_controller_project first)")
     text = f.read_text(encoding="utf-8")
     return {"path": rel, "content": text, "regions": sorted(G.regions(text)),
-            "files": sorted(x.relative_to(root).as_posix() for x in root.rglob("*") if x.is_file())}
+            "files": sorted(x.relative_to(root).as_posix() for x in root.rglob("*")
+                            if ".pio" not in x.relative_to(root).parts and x.is_file())}
 
 
 def write_controller_file(path: str, content: str, board: str = "") -> dict:
@@ -738,6 +869,29 @@ def compile_controller(board: str = "") -> dict:
         return TC.compile_project(SESSION.require(), bid, mqtt=p.controller.mqtt)
     except (RuntimeError, FileNotFoundError) as e:
         raise ToolError(str(e))
+
+
+def generate_esp_bridge_project(board: Literal["esp32c3_super_mini", "esp32s3_zero"]) -> dict:
+    """Generate a PlatformIO controller project that retains Wi-Fi DWIN upload and ESP OTA.
+    Use read_controller_file and write_controller_file with the same board and 'wifi/src/controller.cpp'
+    to edit user logic. Read 'wifi/BRIDGE_API.md' for the packaged DGUS driver, clock, keypad, async Wi-Fi
+    scan/join/status/AP controls. Do not replace generated main.cpp. The UART is only supplied when
+    the uploader is idle.
+    Regenerating refreshes the VP address map and retains the controller.cpp user code."""
+    from ..codegen import esp_bridge
+    with SESSION.lock:
+        return esp_bridge.generate(SESSION.require(), SESSION.load(), board)
+
+
+def compile_esp_bridge_project(board: Literal["esp32c3_super_mini", "esp32s3_zero"]) -> dict:
+    """Build the controller including the Wi-Fi bridge and return a project-relative OTA .bin.
+    Do not flash hardware without separate explicit user approval."""
+    from ..codegen import esp_bridge
+    import subprocess
+    try:
+        return esp_bridge.compile_bridge(SESSION.require(), board)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ToolError("Could not complete the local PlatformIO build.") from e
 
 
 def controller_toolchain() -> dict:
@@ -828,13 +982,20 @@ def device_info(port: str, baud: int = 115200) -> dict:
 
 
 # Progress of the running device_upload, polled by the editor (GET /api/device/progress).
-# phase: idle | build | pause | write | reset | done | error; done/total in bytes (whole 32 KB blocks).
+# phase: idle | build | check | pause | write | reset | done | error; done/total in bytes (whole 32 KB blocks).
 UPLOAD_PROGRESS: dict = {"phase": "idle"}
 
 
-def device_upload(port: str, confirm: bool = False, baud: int = 115200) -> dict:
-    """Build and upload the project to a display over UART (DWIN AllTool timing), then reset it.
+def device_upload(port: str, confirm: bool = False, baud: int = 115200,
+                  compare_files: bool = False, include_fonts: bool = True) -> dict:
+    """Build and upload over UART. Set include_fonts=False to omit fonts explicitly.
+    Set compare_files=True to read back eligible assets and skip byte-identical files.
     This overwrites the display's flash: only call with confirm=True after the user agreed."""
+    with SESSION.lock:
+        return _device_upload(port, confirm, baud, compare_files, include_fonts)
+
+
+def _device_upload(port, confirm, baud, compare_files, include_fonts) -> dict:
     if not confirm:
         raise ToolError("device_upload overwrites the display; ask the user, then call again with confirm=True")
     import time
@@ -848,20 +1009,43 @@ def device_upload(port: str, confirm: bool = False, baud: int = 115200) -> dict:
     UPLOAD_PROGRESS = {"phase": "build", "elapsed": 0.0, "done": 0, "total": 0, "file": None}
     try:
         p = SESSION.load()
+        if not any(page.id == BOOT_PAGE for page in p.pages):
+            raise ToolError(MISSING_BOOT_PAGE)
         r = compile_project(p, SESSION.require())
         if not r.ok:
             raise ToolError(f"build failed: {[str(i) for i in r.issues]}")
         dl, d = _dev(port, baud)
         order = sorted((f for f in r.files.items() if f[1]["slot"] is not None), key=lambda kv: -kv[1]["slot"])
         blobs = [(name, f, (r.out_dir / name).read_bytes()) for name, f in order]
-        total = sum(-(-len(data) // dl.BLOCK_SIZE) * dl.BLOCK_SIZE for *_, data in blobs)
-        log = []
+        log, skipped = [], []
         try:
-            status("pause", total=total)
+            to_write = []
+            can_read = compare_files
+            for name, f, data in blobs:
+                if not include_fonts and font_upload.is_font(name):
+                    skipped.append(name)
+                    continue
+                # Verify assets against this screen, not against a prior upload to a possibly reused COM port.
+                # Do all reads before pausing the GUI so there are no long checks between flash writes.
+                if can_read and f["slot"] >= 16 and name.lower().endswith((".icl", ".hzk", ".dzk", ".gtf")):
+                    status("check", file=name)
+                    try:
+                        if d.flash_matches(f["slot"], data):
+                            skipped.append(name)
+                            continue
+                    except dl.DgusError:
+                        # Firmware may not support UART read-back. Fall back to the normal write path.
+                        can_read = False
+                        d.port.reset_input_buffer()
+                to_write.append((name, f, data))
+            total = sum(-(-len(data) // dl.BLOCK_SIZE) * dl.BLOCK_SIZE for *_, data in to_write)
+            # USB cannot identify whether this is a display previously updated through a bridge.
+            font_upload.invalidate()
+            status("pause", total=total, file=None)
             d.write_words(0x00FC, [0x55AA, 0x5AA5])
             time.sleep(2.0)
             base = 0
-            for name, f, data in blobs:
+            for name, f, data in to_write:
                 status("write", file=name, done=base)
                 d.upload_slot(data, f["slot"], 6000, log=lambda *_: None,
                               progress=lambda n, base=base, name=name: status("write", file=name, done=base + n))
@@ -883,7 +1067,7 @@ def device_upload(port: str, confirm: bool = False, baud: int = 115200) -> dict:
         status("error", error=str(e))
         raise
     status("done")
-    return {"uploaded": log, "note": "T5LCFG.CFG (incl. auto-dim) is only stored from an SD card; over UART the "
+    return {"uploaded": log, "skipped": skipped, "note": "T5LCFG.CFG (incl. auto-dim) is only stored from an SD card; over UART the "
                                      "controller should call setStandby() at boot"}
 
 
@@ -901,6 +1085,147 @@ def device_set_standby(port: str, enabled: bool = True, level: Optional[int] = N
         return {"enabled": enabled, "level": lvl, "timeout_s": tmo, "backlight_now": d.read_words(0x0031, 1)[0] & 0xFF}
     finally:
         d.port.close()
+
+
+def esp_network_info(host: str) -> dict:
+    """Read capabilities from an already paired ESP at its explicit private IPv4 address (no scanning)."""
+    from ..device.esp_network import EspBridge, EspNetworkError
+    try:
+        with EspBridge(host) as bridge:
+            return bridge.info()
+    except EspNetworkError as e:
+        raise ToolError(str(e)) from e
+
+
+def esp_set_display_page(host: str, page: int) -> dict:
+    """Show a page from the current project on the paired physical DWIN. Only when asked to switch the device; no firmware changes."""
+    from ..device.esp_network import EspBridge, EspNetworkError
+    project = SESSION.load()
+    if not any(p.id == page for p in project.pages):
+        raise ToolError("That page is not in the current project.")
+    try:
+        with EspBridge(host) as bridge:
+            if not bridge.info().get("dwin_control"):
+                raise ToolError("Update the ESP bridge to enable page switching.")
+            return {"dwin_page": bridge.set_page(page)}
+    except EspNetworkError as e:
+        raise ToolError(str(e)) from e
+
+
+def esp_read_display_rtc(host: str) -> dict:
+    """Read four raw DWIN RTC words through a paired ESP. Does not set the clock or write to flash."""
+    from ..device.esp_network import EspBridge, EspNetworkError
+    try:
+        with EspBridge(host) as bridge:
+            if not bridge.info().get("dwin_control"):
+                raise ToolError("Update the ESP bridge to enable RTC diagnostics.")
+            words = bridge.read_rtc()
+            return {"rtc_words": [f"{word:04X}" for word in words]}
+    except EspNetworkError as e:
+        raise ToolError(str(e)) from e
+
+
+def _esp_progress(operation) -> dict:
+    import time
+    from ..device.esp_network import EspNetworkError
+    t0 = time.monotonic()
+    global UPLOAD_PROGRESS
+    UPLOAD_PROGRESS = {"phase": "build", "elapsed": 0.0, "done": 0, "total": 0, "file": None}
+
+    def status(phase: str, **kw) -> None:
+        global UPLOAD_PROGRESS
+        UPLOAD_PROGRESS = {**UPLOAD_PROGRESS, "phase": phase, "elapsed": round(time.monotonic() - t0, 1), **kw}
+
+    try:
+        result = operation(status)
+    except (EspNetworkError, OSError, ToolError) as e:
+        message = str(e) if not isinstance(e, OSError) else "Could not open or read the local firmware files."
+        status("error", error=message)
+        raise ToolError(message) from e
+    status("done")
+    return result
+
+
+def esp_display_font_status(host: str) -> dict:
+    """Suggest whether to include fonts based on the last build and this bridge's last successful upload."""
+    from ..device import esp_network as net
+    with SESSION.lock:
+        p = SESSION.load()
+        fonts = font_upload.prior_fonts(SESSION.require() / "build" / "manifest.json")
+        try:
+            target = net.display_receipt_id(host)
+        except net.EspNetworkError as e:
+            raise ToolError(str(e)) from e
+        return {"fonts_current": fonts is not None and font_upload.matches(target, p.display.flash_mb, fonts)}
+
+
+def esp_upload_display(host: str, confirm: bool = False, include_fonts: Optional[bool] = None) -> dict:
+    """Build and stream DWIN assets over LAN with explicit user approval (confirm=True).
+    Default: skip fonts only if they match the last successful upload through this paired bridge.
+    Pass include_fonts=True to force writing fonts or False to omit them explicitly.
+    Does not write T5LCFG.CFG or replace the ESP application."""
+    with SESSION.lock:
+        return _esp_upload_display(host, confirm, include_fonts)
+
+
+def _esp_upload_display(host, confirm, include_fonts) -> dict:
+    from ..device import esp_network as net
+    if confirm is not True:
+        raise ToolError("esp_upload_display overwrites the display; ask the user, then confirm=True")
+
+    def run(status) -> dict:
+        p = SESSION.load()
+        if not any(page.id == BOOT_PAGE for page in p.pages):
+            raise ToolError(MISSING_BOOT_PAGE)
+        if p.display.uart_crc:
+            raise ToolError("ESP network upload does not support DWIN UART CRC mode yet.")
+        compiling = compile_project(p, SESSION.require())
+        if not compiling.ok:
+            raise ToolError(f"build failed: {[str(i) for i in compiling.issues]}")
+        flash_mb = p.display.flash_mb
+        plan = net.display_plan(compiling.out_dir, compiling.files, flash_mb)
+        fonts = font_upload.font_manifest(compiling.files)
+        target = net.display_receipt_id(host)
+        matched = font_upload.matches(target, flash_mb, fonts)
+        should_write_fonts = not matched if include_fonts is None else include_fonts
+        skipped = [asset.name for asset in plan if not should_write_fonts and font_upload.is_font(asset.name)]
+        plan = [asset for asset in plan if asset.name not in skipped]
+        font_upload.invalidate(target)  # any interrupted write leaves the target unknown
+        net.upload_display(host, plan, flash_mb, status)
+        fonts_current = False
+        if should_write_fonts or matched or not fonts:
+            try:
+                font_upload.remember(target, flash_mb, fonts)
+                fonts_current = True
+            except OSError:
+                pass  # flashing succeeded; next upload conservatively includes fonts
+        return {"uploaded": [f"{f.name} -> slot {f.slot} ({f.size} bytes)" for f in plan],
+                "skipped": skipped, "fonts": compiling.fonts, "fonts_current": fonts_current,
+                "note": "T5LCFG.CFG is not uploaded over the ESP bridge."}
+
+    return _esp_progress(run)
+
+
+def esp_ota_update(host: str, board: Literal["esp32s3", "esp32c3"], image: str, confirm: bool = False) -> dict:
+    """Replace the paired ESP application over LAN using a compiled compatible .bin inside the current project.
+    'image' is a project-relative path, e.g. controller/build/firmware.bin, not a merged or bootloader image.
+    Requires explicit user approval to update that physical ESP; then pass confirm=True.
+    Use bridge-compatible firmware to retain the ESP networking and update features."""
+    from ..device import esp_network as net
+    if confirm is not True:
+        raise ToolError("esp_ota_update replaces the ESP firmware; ask the user, then confirm=True")
+
+    def run(status) -> dict:
+        root = SESSION.require().resolve()
+        relative = Path(image)
+        path = (root / relative).resolve()
+        if relative.anchor or root not in path.parents or path.suffix.lower() != ".bin" or not path.is_file():
+            raise ToolError("Choose a compiled ESP application .bin inside the current project.")
+        net.upload_ota(host, board, path, status)
+        return {"reboot_requested": True, "image": relative.as_posix(),
+                "note": "ESP accepted the OTA image and requested reboot. Reconnect to check the new application."}
+
+    return _esp_progress(run)
 
 
 def device_read_variable(port: str, name: str, baud: int = 115200) -> dict:
@@ -930,17 +1255,19 @@ TOOLS = [list_display_profiles, decode_display_part_number, list_widgets, get_wi
          search_icons, list_templates, create_project, open_project, import_legacy_project, get_project, set_display, set_theme,
          set_screensaver,
          add_variable, update_variable, delete_variable, add_page, update_page, delete_page, duplicate_page,
-         add_element, add_control, list_presets, apply_preset, update_item, delete_item, arrange, apply_template,
+         add_element, add_control, add_page_items, list_presets, apply_preset, update_item, delete_item, arrange, apply_template,
          render_page, validate, build,
          emulator_start, emulator_tap, emulator_set_variable, emulator_wait, emulator_set_page, emulator_state,
          list_serial_ports, device_info, device_upload, device_read_variable, device_write_variable,
          device_set_standby, list_controller_boards, list_controller_samples, generate_controller_project,
-         read_controller_file, write_controller_file, compile_controller, controller_toolchain, flash_controller,
-         create_controller_sample]
+         read_controller_file, write_controller_file, compile_controller, generate_esp_bridge_project,
+         compile_esp_bridge_project, controller_toolchain, flash_controller,
+         create_controller_sample, esp_network_info, esp_set_display_page, esp_read_display_rtc, esp_display_font_status, esp_upload_display, esp_ota_update]
 
 READ_ONLY = {"list_display_profiles", "decode_display_part_number", "list_widgets", "get_widget_schema",
              "list_dgus_controls", "search_icons", "list_templates", "list_presets", "get_project", "render_page", "validate",
              "list_serial_ports", "device_info", "device_read_variable", "emulator_state",
-             "list_controller_boards", "list_controller_samples", "read_controller_file", "controller_toolchain"}
+             "list_controller_boards", "list_controller_samples", "read_controller_file", "controller_toolchain", "esp_network_info",
+             "esp_display_font_status"}
 DESTRUCTIVE = {"delete_page", "delete_item", "delete_variable", "apply_template", "device_upload",
-               "flash_controller"}
+               "flash_controller", "esp_upload_display", "esp_ota_update"}

@@ -190,7 +190,7 @@ export function RunView() {
     }
   });
 
-  const setVariable = (name: string, value: number) => enqueue(async () => {
+  const setVariable = (name: string, value: number | string) => enqueue(async () => {
     try {
       const shot = await api.tool<Shot>("emulator_set_variable", { name, value, scale: 1 });
       if (!alive.current) return;
@@ -233,7 +233,7 @@ export function RunView() {
 
   const pageName = page !== null ? project.pages.find((p) => p.id === page)?.name : null;
   const designChanged = status === "ready" && startedWith !== null && startedWith !== project;
-  const numericVars = project.variables.filter((v) => v.name in vars);
+  const liveVars = project.variables.filter((v) => v.name in vars);
 
   return (
     <main className="run-view">
@@ -289,12 +289,13 @@ export function RunView() {
         </div>
       </div>
       <aside className="run-side">
-        <div className="section-head">{t("run.variables")}<span className="muted">{numericVars.length}</span></div>
+        <div className="section-head">{t("run.variables")}<span className="muted">{liveVars.length}</span></div>
         <p className="muted small run-note">{t("run.varHint")}</p>
         <div className="run-vars">
-          {numericVars.length === 0 && <div className="list-empty">{t("run.noVariables")}</div>}
-          {numericVars.map((v) => (
+          {liveVars.length === 0 && <div className="list-empty">{t("run.noVariables")}</div>}
+          {liveVars.map((v) => (
             <VarRow key={v.name} name={v.name} type={v.type} value={vars[v.name]} disabled={status !== "ready"}
+              text={v.text_encoding === "utf-16-be"} maxLength={v.length}
               onSet={(n) => void setVariable(v.name, n)} />
           ))}
         </div>
@@ -326,14 +327,17 @@ export function RunView() {
   );
 }
 
-function VarRow({ name, type, value, disabled, onSet }: { name: string; type: string; value: unknown; disabled: boolean; onSet: (v: number) => void }) {
+function VarRow({ name, type, value, disabled, text, maxLength, onSet }: {
+  name: string; type: string; value: unknown; disabled: boolean; text: boolean; maxLength: number;
+  onSet: (v: number | string) => void;
+}) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<string | null>(null);
   const shown = draft ?? fmt(value);
-  const invalid = draft !== null && parseVarValue(draft) === null;
+  const invalid = !text && draft !== null && parseVarValue(draft) === null;
   const commit = () => {
     if (draft === null) return;
-    const v = parseVarValue(draft);
+    const v = text ? draft : parseVarValue(draft);
     setDraft(null);
     if (v !== null && v !== value) onSet(v);
   };
@@ -341,7 +345,8 @@ function VarRow({ name, type, value, disabled, onSet }: { name: string; type: st
     <label className="var-row" title={invalid ? t("run.invalidValue") : `${name} · ${type}`}>
       <span className="var-name">{name}</span>
       <span className="var-type">{type}</span>
-      <input className={`mono ${invalid ? "invalid" : ""}`} value={shown} disabled={disabled} inputMode="numeric"
+      <input className={`mono ${invalid ? "invalid" : ""}`} value={shown} disabled={disabled}
+        inputMode={text ? "text" : "numeric"} maxLength={text ? maxLength : undefined}
         onChange={(e) => setDraft(e.target.value)} onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === "Enter") commit();

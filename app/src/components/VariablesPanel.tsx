@@ -65,7 +65,7 @@ export function VariablesPanel() {
             <div className="var-grid">
               <label>
                 <span>{t("vars.type")}</span>
-                <select value={v.type} onChange={(e) => setVar(i, { type: e.target.value as VarType, init: e.target.value === "text" ? "" : 0 }, "type")}>
+                <select value={v.type} onChange={(e) => setVar(i, { type: e.target.value as VarType, init: e.target.value === "text" ? "" : 0, text_encoding: undefined }, "type")}>
                   {TYPES.map((x) => <option key={x}>{x}</option>)}
                 </select>
               </label>
@@ -89,6 +89,16 @@ export function VariablesPanel() {
                 </label>
               )}
             </div>
+            {v.type === "text" && (
+              <label className="var-grid">
+                <span>{t("vars.textEncoding", { defaultValue: "Text encoding" })}</span>
+                <select value={v.text_encoding ?? ""}
+                  onChange={(e) => setVar(i, { text_encoding: e.target.value === "utf-16-be" ? "utf-16-be" : undefined }, "text_encoding")}>
+                  <option value="">{t("vars.legacyText", { defaultValue: "Default (8-bit)" })}</option>
+                  <option value="utf-16-be">{t("vars.cyrillicText", { defaultValue: "Русский / Cyrillic (Live text)" })}</option>
+                </select>
+              </label>
+            )}
             <input className="var-doc" placeholder={t("vars.doc")} value={v.doc} onChange={(e) => setVar(i, { doc: e.target.value }, "doc")} />
             {used.length > 0 && <div className="var-used">{t("vars.usedBy", { ids: used.join(", ") })}</div>}
           </div>

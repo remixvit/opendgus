@@ -1,0 +1,2 @@
+WiFiConnect and APPortal are adapted from mpcb-iot-core (remixvit, a2b70b4); upstream library.json declares MIT.
+https://github.com/remixvit/mpcb-iot-core

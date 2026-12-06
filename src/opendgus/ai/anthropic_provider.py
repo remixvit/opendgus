@@ -10,7 +10,7 @@ from typing import Optional
 
 import anthropic
 
-from .agent import MAX_TOOL_ROUNDS, ChatSession, Emit, b64, project_context, run_tool, system_prompt, tool_defs
+from .agent import MAX_TOOL_ROUNDS, ChatSession, Emit, b64, emit_tool_round_limit, project_context, run_tool, system_prompt, tool_defs
 
 DEFAULT_MODEL = "claude-opus-5-5"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -18,7 +18,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[str] = None,
          model: str = DEFAULT_MODEL, effort: str = "medium", base_url: Optional[str] = None) -> None:
-    client = anthropic.Anthropic(api_key=api_key or None, base_url=base_url or None)
+    client = anthropic.Anthropic(api_key=api_key or None, base_url=base_url or None, timeout=75, max_retries=0)
     tds = {t.name: t for t in tool_defs()}
     tools = [{"name": t.name, "description": t.description, "input_schema": t.schema,
               "eager_input_streaming": True} for t in tds.values()]
@@ -30,6 +30,8 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
     json_retries = 0
     for _ in range(MAX_TOOL_ROUNDS):
         try:
+            session.check()
+            emit({"type": "model_wait"})
             with client.beta.messages.stream(
                 model=model, max_tokens=64000, system=system, tools=tools, messages=messages,
                 thinking={"type": "adaptive", "display": "summarized"}, output_config={"effort": effort},
@@ -43,6 +45,8 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
                         elif event.delta.type == "thinking_delta":
                             emit({"type": "thinking", "delta": event.delta.thinking})
                 response = stream.get_final_message()
+            session.check()
+            emit({"type": "model_ready"})
             json_retries = 0
         except ValueError:
             # Tool input JSON the SDK could not parse at all: no tool_use_id to answer, re-issue the turn
@@ -60,7 +64,13 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
         except anthropic.APIStatusError as e:
             emit({"type": "error", "message": f"Claude API error {e.status_code}: {e.message}"})
             return
+        except anthropic.APITimeoutError:
+            session.check()
+            emit({"type": "error", "message": "Claude не ответил вовремя. Применённые изменения сохранены."})
+            emit({"type": "done", "stop_reason": "error"})
+            return
         except anthropic.APIConnectionError:
+            session.check()
             emit({"type": "error", "message": "cannot reach the Claude API (network)"})
             return
 
@@ -92,6 +102,7 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
                 results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": True,
                                 "content": f"unknown tool {b.name}"})
                 continue
+            session.check()
             out = run_tool(td, b.input)
             emit({"type": "tool_result", "id": b.id, "name": b.name, "ok": out.ok, "summary": out.summary})
             content: list | str = out.text
@@ -105,8 +116,7 @@ def chat(session: ChatSession, user_text: str, emit: Emit, *, api_key: Optional[
                 r["is_error"] = True
             results.append(r)
         messages.append({"role": "user", "content": results})
-    emit({"type": "error", "message": f"stopped after {MAX_TOOL_ROUNDS} tool rounds"})
-    emit({"type": "done", "stop_reason": "tool_rounds"})
+    emit_tool_round_limit(emit)
 
 
 def check_key(api_key: str) -> bool:

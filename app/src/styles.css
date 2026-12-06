@@ -448,7 +448,7 @@ textarea { resize: vertical; }
 .ai-settings .segmented button { font-size: 11.5px; padding: 0 2px; }
 .ai-key-row { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-2); color: var(--ok); }
 .ai-key-row .mono { color: var(--text); }
-.ai-log { flex: 1; min-height: 0; overflow: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+.ai-log { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; }
 .ai-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 18px 4px; margin: auto 0; }
 .ai-empty p { margin: 0; }
 .ai-art { width: 60px; height: 60px; border-radius: 18px; display: grid; place-items: center; color: white; background: linear-gradient(135deg, #a78bfa, #38bdf8); box-shadow: 0 10px 30px rgba(129, 140, 248, 0.35); }

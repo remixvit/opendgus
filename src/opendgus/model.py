@@ -17,8 +17,9 @@ import re
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
+from .formats.text_vp import CYRILLIC
 from .profiles import PROFILES, custom, decode_part_number
 
 SCHEMA_VERSION = 2
@@ -54,6 +55,7 @@ class Display(_M):
     standby: Standby = Field(default_factory=Standby)
     touch_beep: bool = True
     touch_auto_upload: bool = True
+    compact_cyrillic: bool = False
 
     @classmethod
     def from_profile(cls, pn: str) -> "Display":
@@ -114,9 +116,25 @@ class Variable(_M):
     length: int = Field(16, ge=1, le=255, description="text: maximum characters")
     decimals: int = Field(0, ge=0, le=6, description="Fixed-point decimals (display only, value is an integer)")
     doc: str = ""
+    text_encoding: Literal["utf-16-be"] | None = Field(
+        None, description="Use the generated Cyrillic Unicode font with a Live text widget; null = legacy 8-bit."
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_default_text_encoding(self, handler):
+        data = handler(self)
+        if self.text_encoding is None:
+            data.pop("text_encoding", None)
+        return data
+
+    @property
+    def is_unicode_text(self) -> bool:
+        return self.type == "text" and self.text_encoding == CYRILLIC
 
     @property
     def words(self) -> int:
+        if self.is_unicode_text:
+            return self.length
         return (self.length + 1) // 2 if self.type == "text" else _WORDS[self.type]
 
 

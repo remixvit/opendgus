@@ -22,6 +22,7 @@ export interface Bridge {
   }>;
   openFolder(opts?: { title?: string; create?: boolean }): Promise<string | null>;
   openImage(title?: string): Promise<string | null>;
+  openFirmware?(folder: string): Promise<string | null>;
   importAsset(folder: string, file: string): Promise<string>;
   recentList(): Promise<{ folder: string; name: string; opened: string }[]>;
   recentAdd(folder: string, name: string): Promise<void>;
@@ -105,7 +106,7 @@ export const bridge: Bridge = window.opendgus ?? browserBridge();
 export class ApiError extends Error {}
 
 export interface UploadProgress {
-  phase: "idle" | "build" | "pause" | "write" | "reset" | "done" | "error";
+  phase: "idle" | "build" | "check" | "pause" | "write" | "reset" | "done" | "error";
   done?: number;
   total?: number;
   file?: string | null;
@@ -141,6 +142,26 @@ export class Api {
   /** Progress of a running device_upload (poll while the tool call is pending). */
   uploadProgress() {
     return this.req<UploadProgress>("/api/device/progress");
+  }
+
+  pairedEspAddresses() {
+    return this.req<{ hosts: string[] }>("/api/esp/pair");
+  }
+
+  pairEspUsb<T>(port: string) {
+    return this.req<{ host: string; info: T }>("/api/esp/usb-pair", {
+      method: "POST", body: JSON.stringify({ port }),
+    });
+  }
+
+  setupEsp<T>(port: string, ssid: string, password: string) {
+    return this.req<{ host: string; info: T }>("/api/esp/usb-setup", {
+      method: "POST", body: JSON.stringify({ port, ssid, password }),
+    });
+  }
+
+  pairEsp(host: string, key: string) {
+    return this.req<{ ok: true }>("/api/esp/pair", { method: "POST", body: JSON.stringify({ host, key }) });
   }
 
   getProject() {
@@ -187,10 +208,10 @@ export class Api {
   }
 
   /** Live model list of a provider (with prices when it reports them, e.g. OpenRouter). */
-  async aiModels(provider: ProviderId, apiKey: string | null, baseUrl: string | null) {
+  async aiModels(provider: ProviderId, apiKey: string | null, baseUrl: string | null, folderId?: string) {
     const r = await this.req<{ models: ModelInfo[] }>("/api/ai/models", {
       method: "POST",
-      body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl }),
+      body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl, folder_id: folderId }),
     });
     return r.models;
   }

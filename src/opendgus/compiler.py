@@ -18,14 +18,17 @@ from PIL import Image, ImageDraw
 
 from . import widgets as _widgets  # noqa: F401  (registers widgets)
 from .codegen.addresses import c_header
+from .device.font_upload import font_changes, font_manifest, prior_fonts
 from .formats import controls as C
 from .formats import icl as ICL
 from .formats import spec as S
 from .formats import specs as _specs  # noqa: F401  (registers specs)
 from .formats.cfg import CfgOptions, build_cfg
+from .formats.fonts import build_cyrillic_font, paint_cyrillic_text
+from .formats.text_vp import normalize_live_text, unicode_text_bytes
 from .model import Control, Page, Project, Text, Variable
 from .profiles import JPEG_LIMIT
-from .render.fonts import load_font
+from .render.fonts import font_path, load_font
 from .render.page import PageRenderer, rgb
 from .widgets.base import Record, get as get_widget
 
@@ -33,6 +36,11 @@ SLOT = 256 * 1024
 RESERVED_SLOTS = {0, 12, 13, 14, 22}          # 0# font, input method, touch, display, init values
 ICON_LIB_PLACEHOLDER = 0xEE
 DIGITS = "0123456789-."
+BOOT_PAGE = 0
+MISSING_BOOT_PAGE = (
+    "DWIN starts on page 0, but this project has no page 0, so the display will be blank after reset. "
+    "Make the intended home screen page 0 (or copy it to page 0) and update navigation links to match."
+)
 
 
 @dataclass
@@ -54,6 +62,7 @@ class BuildResult:
     vps: dict[str, int] = field(default_factory=dict)
     issues: list[Issue] = field(default_factory=list)
     icon_count: int = 0
+    fonts: dict = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -192,13 +201,33 @@ def _init_bin(project: Project, vps: dict[str, int]) -> bytes:
     for v in project.variables:
         a = vps[v.name] * 2
         if v.type == "text":
-            raw = str(v.init).encode("latin-1", "replace")[:v.length]
+            raw = (unicode_text_bytes(str(v.init), v.length, project.display.compact_cyrillic) if v.is_unicode_text
+                   else str(v.init).encode("latin-1", "replace")[:v.length])
             data[a:a + len(raw)] = raw
         elif v.type in ("int32", "uint32"):
             data[a:a + 4] = (int(v.init) & 0xFFFFFFFF).to_bytes(4, "big")
         else:
             data[a:a + 2] = (int(v.init) & 0xFFFF).to_bytes(2, "big")
     return bytes(data)
+
+
+def _check_unicode_vps(project: Project, vps: dict[str, int]) -> None:
+    """Prevent expanded Unicode VP ranges from overwriting adjacent explicitly assigned variables."""
+    ranges = [(v, vps[v.name], vps[v.name] + v.words) for v in project.variables]
+    for v, start, end in ranges:
+        if v.text_encoding is not None and v.type != "text":
+            raise BuildError(f"{v.name}: Cyrillic encoding requires a text variable")
+        if not v.is_unicode_text:
+            continue
+        if end > 0x10000:
+            raise BuildError(f"{v.name}: Cyrillic text exceeds the last VP address")
+        for other, lo, hi in ranges:
+            if other is not v and start < hi and lo < end:
+                raise BuildError(f"{v.name}: Cyrillic text overlaps variable {other.name}")
+        try:
+            unicode_text_bytes(str(v.init), v.length, project.display.compact_cyrillic)
+        except ValueError as e:
+            raise BuildError(f"{v.name}: {e}") from e
 
 
 def _alloc_slots(sizes: list[tuple[str, int]], first: int, total_slots: int, taken: set[int]) -> dict[str, int]:
@@ -283,10 +312,20 @@ def render_preview(project: Project, folder: Optional[Path], page_id: int,
 
 def _draw_initial_state(ctx: Context, c: Control, img: Image.Image) -> None:
     from .widgets import basic as B
+    from .widgets.advanced import LiveText
     w = get_widget(c.type)
     var = ctx.var_of(c)
     v = int(var.init) if var.type != "text" else 0
-    if isinstance(w, B.Button):
+    if isinstance(w, LiveText) and var.is_unicode_text:
+        p = w.props(c)
+        compact = ctx.p.display.compact_cyrillic
+        text = str(var.init)
+        unicode_text_bytes(text, var.length, compact)
+        text = normalize_live_text(text, compact)
+        data = build_cyrillic_font(font_path("Inter"), p.font_x, p.font_y, compact)
+        paint_cyrillic_text(img, text, data, (c.x, c.y, c.w, c.h), (p.font_x, p.font_y),
+                            (*ctx.rgb(p.color), 255), {"left": 0, "right": 1, "center": 2}[p.align])
+    elif isinstance(w, B.Button):
         p = w.props(c)
         if p.selected_color and isinstance(p.action, B.SetAction) and v == p.action.value:
             img.paste(w.selected_art(ctx, c), (c.x, c.y))
@@ -302,7 +341,7 @@ def _draw_initial_state(ctx: Context, c: Control, img: Image.Image) -> None:
     elif isinstance(w, B.Number):
         p = w.props(c)
         dec = var.decimals if p.decimals is None else p.decimals
-        uw, _ = w._unit_w(ctx, c, p)
+        uw = w._unit_w(ctx, c, p)
         bg = ctx.bg_color_at(c.x + (c.w - uw) // 2, c.y + c.h // 2)
         icon0, widths = ctx.digit_set(p.font, p.weight, c.h, p.color, bg)
         s = str(abs(v)).rjust(dec + 1, "0")
@@ -338,9 +377,11 @@ def compile_project(project: Project, folder: Optional[Path] = None, out_dir: Op
     res = BuildResult(out_dir)
     try:
         res.vps.update(project.allocate_vps())
+        _check_unicode_vps(project, res.vps)
     except Exception as e:
         res.issues.append(Issue("error", "variables", str(e)))
         return res
+    unicode_names = {v.name for v in project.variables if v.is_unicode_text}
     d = project.display
     W, H = d.width, d.height
     ctx = Context(project, folder, res)
@@ -352,6 +393,8 @@ def compile_project(project: Project, folder: Optional[Path] = None, out_dir: Op
     if len(ids) != len(set(ids)):
         res.issues.append(Issue("error", "pages", "duplicate page ids"))
         return res
+    if BOOT_PAGE not in ids:
+        res.issues.append(Issue("warning", "pages", MISSING_BOOT_PAGE))
     ss = project.screensaver
     if ss.enabled and (ss.page not in ids or any(f not in ids for f in ss.frame_pages)):
         res.issues.append(Issue("warning", "screensaver", "its page was deleted; choose the image again"))
@@ -375,6 +418,8 @@ def compile_project(project: Project, folder: Optional[Path] = None, out_dir: Op
         recs: list[Record] = []
         for c in page_controls:
             try:
+                if c.var in unicode_names and c.type != "live_text":
+                    raise BuildError("Cyrillic text variables are supported by the Live text widget only")
                 if c.type.startswith("raw:"):
                     recs.append(_raw_record(ctx, c))
                 else:
@@ -430,10 +475,38 @@ def compile_project(project: Project, folder: Optional[Path] = None, out_dir: Op
         return res
     icon_slot = slots.get("icons", 0)
 
+    # Matrix fonts have IDs 0..47 on T5L, and still share slots with ICLs and configuration files.
+    # Keep all previous assignments as-is and leave explicitly selected font/icon slots untouched.
+    font_matrices = sorted({r.unicode_font for recs in show.values() for r in recs if r.unicode_font})
+    font_files: dict[str, tuple[int, bytes]] = {}
+    font_slots: dict[tuple[int, int], int] = {}
+    if font_matrices:
+        for r in (*pending_touch, *(r for recs in show.values() for r in recs)):
+            for field in S.REGISTRY[r.spec].fields:
+                if field.role in ("font", "icon_lib"):
+                    value = r.values.get(field.name, field.default)
+                    if isinstance(value, int) and 0 <= value < total:
+                        taken.add(value)
+        try:
+            fonts = {dim: build_cyrillic_font(font_path("Inter"), *dim, d.compact_cyrillic)
+                     for dim in font_matrices}
+            names = {dim: f"Cyrillic font {dim[0]}x{dim[1]}" for dim in fonts}
+            locations = _alloc_slots([(names[dim], len(data)) for dim, data in fonts.items()],
+                                     24, min(48, total), taken | set(range(24)))
+            for (w, h), data in fonts.items():
+                slot = locations[names[(w, h)]]
+                font_slots[w, h] = slot
+                font_files[f"{slot}_cyrillic_{w}x{h}.HZK"] = (slot, data)
+        except (ValueError, OSError, BuildError) as e:
+            res.issues.append(Issue("error", "Cyrillic fonts", str(e)))
+            return res
+
     # ---- 13 / 14
     def finalize(r: Record) -> bytes:
         vals = {k: (icon_slot if k.endswith("icon_lib") and v == ICON_LIB_PLACEHOLDER else v)
                 for k, v in r.values.items()}
+        if r.unicode_font:
+            vals["font1"] = font_slots[r.unicode_font]
         return S.encode(r.spec, screen=(W, H), **vals)
 
     touch = [finalize(r) for r in sorted(pending_touch, key=lambda r: r.values.get("page", 0))]
@@ -454,10 +527,12 @@ def compile_project(project: Project, folder: Optional[Path] = None, out_dir: Op
     }
     if icons_icl:
         files[f"{icon_slot}_icons.icl"] = (icon_slot, icons_icl)
+    files.update(font_files)
     for name, (slot, data) in files.items():
         res.files[name] = {"slot": slot, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
     if write:
+        res.fonts = font_changes(prior_fonts(out_dir.parent / "manifest.json"), font_manifest(res.files))
         out_dir.mkdir(parents=True, exist_ok=True)
         for old in out_dir.iterdir():
             if old.is_file():
@@ -466,9 +541,11 @@ def compile_project(project: Project, folder: Optional[Path] = None, out_dir: Op
             (out_dir / name).write_bytes(data)
         meta = out_dir.parent
         (meta / "vars.h").write_text(_vars_header(project, res.vps), encoding="utf-8")
+        unicode_vars = {v.name: v.length for v in project.variables if v.is_unicode_text}
         (meta / "manifest.json").write_text(json.dumps({
             "project": project.name, "display": project.display.model_dump(), "files": res.files,
             "variables": {k: f"0x{v:04X}" for k, v in res.vps.items()},
+            **({"unicode_text": unicode_vars} if unicode_vars else {}),
             "press_pages": res.press_pages, "icons": res.icon_count,
             "screensaver": project.screensaver.model_dump(),
             "issues": [str(i) for i in res.issues]}, indent=2), encoding="utf-8")

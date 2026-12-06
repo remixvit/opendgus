@@ -144,7 +144,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 600,
     backgroundColor: "#0b0f17",
-    title: "OpenDGUS",
+    title: "OpenDGUS_Ru",
     show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -226,6 +226,19 @@ function registerIpc() {
     if (opts.create) props.push("createDirectory", "promptToCreate");
     const r = await dialog.showOpenDialog(win!, { title: opts.title, properties: props });
     return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+  });
+  ipcMain.handle("dialog:openFirmware", async (_e, folder: string) => {
+    const options: Electron.OpenDialogOptions = {
+      title: "Select ESP32 application firmware",
+      defaultPath: folder,
+      properties: ["openFile"],
+      filters: [{ name: "ESP32 application firmware", extensions: ["bin"] }],
+    };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths.length) return null;
+    const relative = path.relative(folder, result.filePaths[0]);
+    return relative && !path.isAbsolute(relative) && !relative.split(path.sep).includes("..")
+      ? relative.split(path.sep).join("/") : "";
   });
   ipcMain.handle("dialog:openImage", async (_e, title?: string) => {
     const r = await dialog.showOpenDialog(win!, {

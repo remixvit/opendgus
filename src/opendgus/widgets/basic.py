@@ -8,7 +8,7 @@ from typing import Literal, Optional, Union
 from PIL import Image, ImageDraw
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..model import Control
+from ..model import Control, Rect
 from .base import Props, Record, Widget, touch_area, widget
 
 
@@ -216,7 +216,9 @@ class NumberProps(Props):
     color: str = "text"
     align: Literal["left", "right"] = "right"
     unit: str = ""
-    unit_size: Optional[int] = None
+    unit_size: Optional[int] = Field(None, description="Unit label font size in pixels; default scales with the number")
+    unit_inset: int = Field(0, ge=0, description="Unit label inset in pixels from the right edge of the widget or its rounded tile")
+    unit_y: Optional[int] = Field(None, ge=0, description="Top position of the visible unit label in pixels from the top of the widget")
     unit_color: str = "muted"
     leading_zeros: bool = False
 
@@ -227,29 +229,63 @@ class Number(Widget):
     title = "Number"
     category = "display"
     doc = ("Shows a variable as a number using digit images rendered from any font (works on every unit, "
-           "including those with a rotated factory font). The box height sets the digit size.")
+           "including those with a rotated factory font). The box height sets the digit size. "
+           "Units are kept within the widget and the containing rounded tile where one is detected.")
     needs_var = True
     props_model = NumberProps
 
+    def _unit_layout(self, ctx, c, p):
+        text = " ".join(p.unit.split())
+        if not text:
+            return 0, None
+        right = c.x + c.w
+        unit_right = right
+        # An overlapping rounded card is often larger than the value but narrower than its
+        # editing box. Use the tightest card surrounding the value's origin and digit row.
+        cards = [el for el in ctx.page.elements if isinstance(el, Rect) and el.visible and el.fill
+                 and (el.radius if el.radius is not None else ctx.theme.radius) > 0 and el.x <= c.x < el.x + el.w
+                 and el.y <= c.y and c.y + c.h <= el.y + el.h
+                 and el.x + el.w >= c.x + c.w / 2]
+        if cards:
+            card = min(cards, key=lambda el: el.w * el.h)
+            if card.x + card.w < right:
+                unit_right = card.x + card.w - 8
+        unit_right -= p.unit_inset
+        available = unit_right - c.x - 6
+        if available <= 0:
+            return 0, None
+
+        # Use actual glyph ink and the very same font for sizing and painting.
+        size = max(1, min(p.unit_size or max(10, c.h * 2 // 5), c.h * 2))
+        while size >= 1:
+            font = ctx.font(size, "regular", p.font)
+            left, top, far, bottom = font.getbbox(text)
+            width, height = far - left, bottom - top
+            if 0 < width <= available and 0 < height <= c.h:
+                y = min(p.unit_y if p.unit_y is not None else c.h // 6 + top, c.h - height)
+                return right - (unit_right - width) + 6, (
+                    text, font, (unit_right - width - left, c.y + y - top))
+            size -= 1
+        return 0, None
+
     def _unit_w(self, ctx, c, p):
-        if not p.unit:
-            return 0, 0
-        us = p.unit_size or max(10, c.h * 2 // 5)
-        return int(ImageDraw.Draw(Image.new("L", (1, 1))).textlength(p.unit, font=ctx.font(us, "regular"))) + 6, us
+        return self._unit_layout(ctx, c, p)[0]
 
     def draw(self, ctx, c, img, pressed=False):
         p = self.props(c)
-        uw, us = self._unit_w(ctx, c, p)
-        if uw:
-            ctx.r.text(img, (c.x + c.w - uw + 6, c.y + c.h // 6, uw, us + 8), p.unit, p.font, us, "regular",
-                       p.unit_color)
+        _, placement = self._unit_layout(ctx, c, p)
+        if placement is not None:
+            text, font, origin = placement
+            ImageDraw.Draw(img).text(origin, text, font=font, fill=(*ctx.rgb(p.unit_color), 255))
+        elif p.unit.strip():
+            ctx.warn(c, "unit label does not fit; widen the number box or reduce the unit inset")
 
     def expand(self, ctx, c):
         p = self.props(c)
         vp = ctx.require_var(c)
         var = ctx.var_of(c)
         dec = var.decimals if p.decimals is None else p.decimals
-        uw, _ = self._unit_w(ctx, c, p)
+        uw = self._unit_w(ctx, c, p)
         bg = ctx.bg_color_at(c.x + (c.w - uw) // 2, c.y + c.h // 2)
         icon0, widths = ctx.digit_set(p.font, p.weight, c.h, p.color, bg)
         need = p.int_digits * widths[0] + (widths[11] + widths[0] * dec if dec else 0)

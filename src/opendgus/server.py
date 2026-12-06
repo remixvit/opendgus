@@ -41,6 +41,7 @@ from .model import Element, Project
 from .tools import core as T
 
 TOKEN = secrets.token_urlsafe(24)
+MODEL_WAIT_LIMIT = 120.0  # cap a model request even if the stream sends keepalives
 
 
 def tool_schema(fn) -> dict:
@@ -91,6 +92,51 @@ def create_app(token: str = TOKEN) -> FastAPI:
         except (T.ToolError, KeyError, ValueError, ValidationError, TypeError) as e:
             msg = e.args[0] if isinstance(e, KeyError) and e.args else str(e)
             return JSONResponse({"ok": False, "error": str(msg)}, status_code=400)
+
+    @app.get("/api/esp/pair")
+    def paired_esp_addresses():
+        from .device.esp_network import list_paired_hosts
+        return {"hosts": list_paired_hosts()}
+
+    @app.post("/api/esp/pair")
+    def pair_esp(body: dict = Body(...)):
+        # Local editor only. Never registered as an AI/MCP tool or returned in diagnostics.
+        from .device.esp_network import save_pairing
+        host, key = body.get("host"), body.get("key")
+        if not isinstance(host, str) or not isinstance(key, str):
+            return JSONResponse({"error": "Enter an ESP address and pairing key."}, status_code=400)
+        try:
+            save_pairing(host.strip(), key.strip())
+        except ValueError:
+            return JSONResponse({"error": "Enter a private IPv4 address and a 64-digit hex pairing key."}, status_code=400)
+        except OSError:
+            return JSONResponse({"error": "Could not save local ESP pairing."}, status_code=500)
+        return {"ok": True}
+
+    @app.post("/api/esp/usb-pair")
+    def usb_pair_esp(body: dict = Body(...)):
+        from .device.esp_provision import pair_usb
+        from .device.esp_network import EspNetworkError
+        port = body.get("port")
+        if not isinstance(port, str):
+            return JSONResponse({"error": "Select the USB port."}, status_code=400)
+        try:
+            return pair_usb(port)
+        except (ValueError, EspNetworkError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    @app.post("/api/esp/usb-setup")
+    def usb_setup_esp(body: dict = Body(...)):
+        from .device.esp_provision import configure
+        from .device.esp_network import EspNetworkError
+        port, ssid, password = (body.get(k) for k in ("port", "ssid", "password"))
+        if not all(isinstance(v, str) for v in (port, ssid, password)):
+            return JSONResponse({"error": "Select the USB port and enter your Wi-Fi settings."}, status_code=400)
+        try:
+            p = T.SESSION.load()
+            return configure(port, ssid, password, p.display.flash_mb, p.display.baud)
+        except (T.ToolError, ValueError, EspNetworkError) as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     @app.get("/api/device/progress")
     async def device_progress():
@@ -198,11 +244,12 @@ def create_app(token: str = TOKEN) -> FastAPI:
 
     @app.post("/api/ai/models")
     def ai_models(body: dict = Body(default_factory=dict)):
-        """{"provider", "api_key", "base_url"} -> the provider's live model list (with prices when reported)."""
+        """{"provider", "api_key", "base_url", "folder_id"} -> the provider's live model list."""
         from .ai.models import ModelListError, list_models
         try:
             return {"ok": True, "models": list_models(str(body.get("provider", "")), body.get("api_key") or None,
-                                                       body.get("base_url") or None)}
+                                                       body.get("base_url") or None,
+                                                       folder_id=body.get("folder_id"))}
         except ModelListError as e:
             return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
@@ -225,26 +272,69 @@ def create_app(token: str = TOKEN) -> FastAPI:
 
         async def run_turn(sid: str, session, msg: dict):
             queue: asyncio.Queue = asyncio.Queue()
+            discard = False
+            deadline = None
+            sent_done = False
+
+            def enqueue(ev):
+                if not discard:
+                    queue.put_nowait(ev)
 
             def emit(ev):
-                loop.call_soon_threadsafe(queue.put_nowait, {**ev, "session": sid})
+                loop.call_soon_threadsafe(enqueue, {**ev, "session": sid})
 
             def work():
-                AI.run(session, str(msg.get("text", "")), emit, provider=msg.get("provider", "anthropic"),
-                       api_key=msg.get("api_key"), model=msg.get("model"), base_url=msg.get("base_url"),
-                       effort=msg.get("effort", "medium"))
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+                try:
+                    AI.run(session, str(msg.get("text", "")), emit, provider=msg.get("provider", "anthropic"),
+                           api_key=msg.get("api_key"), model=msg.get("model"), base_url=msg.get("base_url"),
+                           effort=msg.get("effort", "medium"), folder_id=msg.get("folder_id"))
+                finally:
+                    loop.call_soon_threadsafe(enqueue, None)
 
             fut = loop.run_in_executor(None, work)
             while True:
-                ev = await queue.get()
+                try:
+                    # Only expire an actually empty queue; consume already delivered provider events first.
+                    if not queue.empty():
+                        ev = queue.get_nowait()
+                    elif deadline is None:
+                        ev = await queue.get()
+                    else:
+                        ev = await asyncio.wait_for(queue.get(), timeout=max(0, deadline-loop.time()))
+                except asyncio.TimeoutError:
+                    session.cancel.set()
+                    discard = True
+                    # A subsequent user message may start a fresh turn; this worker can no longer edit.
+                    if sessions.get(sid) is session:
+                        sessions[sid] = AI.ChatSession(provider=session.provider, history=session.history.copy(),
+                                                       yandex_scope=session.yandex_scope)
+                    fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+                    await send({"type": "error", "session": sid, "message":
+                                "Модель слишком долго не завершала запрос. Изменения в проекте сохранены. "
+                                "Напиши «Продолжай с места остановки»."})
+                    await send({"type": "done", "session": sid, "stop_reason": "error"})
+                    return
                 if ev is None:
                     break
+                if ev["type"] == "model_wait":
+                    deadline = loop.time()+MODEL_WAIT_LIMIT
+                elif ev["type"] in {"model_ready", "tool_call", "done"}:
+                    deadline = None
+                if ev["type"] == "done":
+                    sent_done = True
                 try:
                     await send(ev)
                 except Exception:
-                    session.cancel.set()       # socket gone: stop the agent
-            await fut
+                    session.cancel.set()
+            try:
+                await fut
+            except Exception:
+                if not sent_done:
+                    await send({"type": "error", "session": sid, "message":
+                                "Не удалось завершить запрос. Применённые изменения сохранены."})
+            finally:
+                if not sent_done:
+                    await send({"type": "done", "session": sid, "stop_reason": "error"})
 
         try:
             while True:

@@ -1,9 +1,11 @@
 """High-level wrappers around DGUS controls that were previously expert-only."""
 from __future__ import annotations
 
+import math
+import string
 from typing import Literal
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from pydantic import Field
 
 from .base import Props, Record, Widget, touch_area, widget
@@ -38,11 +40,17 @@ class LiveText(Widget):
         var = ctx.var_of(c)
         if var.type != "text":
             raise ValueError("live_text needs a text variable")
-        return [Record("text_display", dict(vp=ctx.require_var(c), x=c.x, y=c.y, x1=c.x, y1=c.y,
-                                            x2=c.x+c.w, y2=c.y+c.h, text_len=var.length,
-                                            font_x=p.font_x, font_y=p.font_y,
-                                            h_align={"left": 0, "right": 1, "center": 2}[p.align],
-                                            color=_rgb565(ctx, p.color)))]
+        vals = dict(vp=ctx.require_var(c), x=c.x, y=c.y, x1=c.x, y1=c.y,
+                    x2=c.x+c.w, y2=c.y+c.h, text_len=var.length,
+                    font_x=p.font_x, font_y=p.font_y,
+                    h_align={"left": 0, "right": 1, "center": 2}[p.align],
+                    color=_rgb565(ctx, p.color))
+        if not var.is_unicode_text:
+            return [Record("text_display", vals)]
+        if p.font_y % 2:
+            raise ValueError("Cyrillic font height must be even (DGUS matrix requirement)")
+        vals.update(text_len=var.length * 2, encode_mode=5, spacing_flag=True)
+        return [Record("text_display", vals, unicode_font=(p.font_x, p.font_y))]
 
 
 class ClockProps(Props):
@@ -66,6 +74,135 @@ class Clock(Widget):
         p = self.props(c)
         return [Record("rtc_text", dict(x=c.x, y=c.y, fmt=p.format, font_x=p.font_x,
                                          color=_rgb565(ctx, p.color)))]
+
+
+class AnalogClockProps(Props):
+    source: Literal["rtc", "controller"] = Field("rtc", description="Use the display RTC or angle variables written by ESP")
+    hour_var: str | None = Field(None, description="Controller mode: uint16 VP variable for the hour hand, half-degrees")
+    minute_var: str | None = Field(None, description="Controller mode: uint16 VP variable for the minute hand, half-degrees")
+    second_var: str | None = Field(None, description="Controller mode: uint16 VP variable for the second hand, half-degrees")
+    dial: str = "muted"
+    hands: str = "text"
+    seconds: str = "primary"
+    ticks: Literal["quarters", "hours", "minutes", "none"] = Field("quarters", description="Dial tick density")
+    rim: bool = Field(False, description="Draw a ring around the dial")
+    second_hand: bool = Field(True, description="Show the accent second hand")
+    hand_weight: Literal["thin", "regular", "bold"] = "regular"
+
+
+@widget
+class AnalogClock(Widget):
+    key, title, category = "analog_clock", "Analog clock", "display"
+    doc = "Analog clock with generated hands. Use source=controller with angle variables on displays without RTC."
+    verified = "csharp"
+    runtime_input = "Display RTC, or uint16 hand variables 0..719 (use BridgePanel::setClockHands)"
+    props_model = AnalogClockProps
+
+    def draw(self, ctx, c, img, pressed=False):
+        x, y = c.x+c.w//2, c.y+c.h//2
+        r = max(2,min(c.w,c.h)//2-3)
+        draw = ImageDraw.Draw(img)
+        p = self.props(c)
+        color = ctx.rgb(p.dial)
+        line_w = max(2, r//38)
+        if p.rim:
+            draw.ellipse((x-r,y-r,x+r,y+r),outline=color,width=max(1,r//64))
+        step = {"none": 0, "minutes": 1, "hours": 5, "quarters": 15}[p.ticks]
+        for i in range(0, 60, step) if step else ():
+            angle = i * math.tau / 60
+            u,v = math.sin(angle),-math.cos(angle)
+            end = r-5
+            start = end-(max(9,r//11) if i%15==0 else max(4,r//29))
+            draw.line((round(x+start*u),round(y+start*v),round(x+end*u),round(y+end*v)),
+                      fill=color,width=line_w if i%15==0 else max(1,line_w//2))
+
+    def expand(self, ctx, c):
+        p = self.props(c)
+        r = min(c.w,c.h)//2-6
+        if r < 26:
+            raise ValueError("analog_clock needs at least 64x64 pixels")
+        values = dict(x=c.x+c.w//2,y=c.y+c.h//2,icon_lib=ctx.icon_lib)
+        fields = {"hour": p.hour_var, "minute": p.minute_var, "second": p.second_var}
+        records = []
+        if p.source == "controller":
+            needed = [p.hour_var, p.minute_var] + ([p.second_var] if p.second_hand else [])
+            if any(not name or name not in ctx.vps for name in needed):
+                raise ValueError("Controller clock needs named hour/minute variables and a second variable if its hand is enabled")
+            if len(set(needed)) != len(needed) or any(ctx.p.variable(name).type != "uint16" for name in needed):
+                raise ValueError("Controller clock hand variables must be distinct uint16 variables")
+        for name,frac,width,color in (("hour",.49,max(5,r//17),p.hands),
+                                      ("minute",.72,max(3,r//30),p.hands),
+                                      ("second",.84,max(2,r//70),p.seconds)):
+            if name == "second" and not p.second_hand:
+                values.update(icon_second=0xFFFF, second_cx=0, second_cy=0)
+                continue
+            length = int(r*frac)
+            weight = {"thin": .72, "regular": 1., "bold": 1.4}[p.hand_weight]
+            width = max(2, round(width*weight))
+            hub = max(3,r//32) if name == "second" or (name == "minute" and not p.second_hand) else 0
+            tail = max(7,r//8) if name == "second" else 1
+            axis = max(hub+3,width//2+3)
+            pivot = length+4
+            hand = Image.new("RGB",(axis*2+1,pivot+max(tail,hub)+4),"black")
+            draw = ImageDraw.Draw(hand)
+            rgb = ctx.rgb(color)
+            draw.line((axis,4,axis,pivot+tail),fill=rgb,width=width)
+            if hub:
+                draw.ellipse((axis-hub,pivot-hub,axis+hub,pivot+hub),fill=rgb)
+            icon = ctx.icon(hand)
+            if p.source == "controller":
+                records.append(Record("icon_rotation", dict(
+                    vp=ctx.vps[fields[name]], icon=icon, icon_xc=axis, icon_yc=pivot,
+                    xc=values["x"], yc=values["y"], v_begin=0, v_end=720,
+                    al_begin=0, al_end=720, icon_lib=ctx.icon_lib, mode=0, filter_set=0x10)))
+            else:
+                values.update({f"icon_{name}":icon,f"{name}_cx":axis,f"{name}_cy":pivot})
+        return records if p.source == "controller" else [Record("analog_clock",values)]
+
+
+class AsciiKeypadProps(Props):
+    layout: Literal["lower","upper","symbols"] = "lower"
+
+
+@widget
+class AsciiKeypad(Widget):
+    key, title, category = "ascii_keypad", "ASCII keypad", "input"
+    doc = "Reports individual ASCII keys. Use three pages for lower/upper/symbols."
+    verified = "csharp"
+    runtime_input = "uint16 key VP: printable ASCII, backspace 8, done 13, cancel 27, next layout 256"
+    needs_var = True
+    var_types = ("uint16",)
+    props_model = AsciiKeypadProps
+
+    def _keys(self, c):
+        layout = self.props(c).layout
+        if layout == "symbols":
+            chars = string.punctuation
+            names = [chars[i:i+10] for i in range(0,len(chars),10)]
+        else:
+            names = ["1234567890","qwertyuiop","asdfghjkl","zxcvbnm"]
+            if layout == "upper":
+                names = [row.upper() for row in names]
+        rows = [[(ch,ord(ch)) for ch in row] for row in names]
+        rows.append([("ABC/123",256),("Пробел",32),("Стереть",8),("Отмена",27),("Готово",13)])
+        if c.w < 300 or c.h < 140:
+            raise ValueError("ascii_keypad needs at least 300x140 pixels")
+        rh = c.h//len(rows)
+        for row,keys in enumerate(rows):
+            cw = c.w//len(keys)
+            for col,(label,value) in enumerate(keys):
+                yield c.x+col*cw+2,c.y+row*rh+2,cw-4,rh-4,label,value
+
+    def draw(self, ctx, c, img, pressed=False):
+        for x,y,w,h,label,_ in self._keys(c):
+            ctx.r.rect(img,(x,y,x+w,y+h),"surface",radius=5)
+            ctx.r.text(img,(x,y,w,h),label,None,max(10,min(w//5 if len(label)>1 else 22,h//2)),
+                       "semibold","text","center","middle")
+
+    def expand(self, ctx, c):
+        vp = ctx.require_var(c)
+        return [Record("return_key",dict(x1=x,y1=y,x2=x+w,y2=y+h,page=ctx.page.id,vp=vp,key_code=value))
+                for x,y,w,h,_,value in self._keys(c)]
 
 
 class QRProps(Props):

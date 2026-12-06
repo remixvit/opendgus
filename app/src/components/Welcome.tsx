@@ -67,7 +67,7 @@ export function Welcome() {
       <div className="welcome-top">
         <div className="brand">
           <div className="brand-mark"><Icon name="logo" size={22} /></div>
-          <span>OpenDGUS</span>
+          <span>OpenDGUS_Ru</span>
         </div>
         <LangSwitch />
       </div>

@@ -1,10 +1,12 @@
 import { Fragment, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { bridge, type UploadProgress } from "../lib/api";
+import { DEVICE_BAUD_RATES, deviceConnection, preferredPort, DEVICE_CONNECTION_KEY } from "../lib/deviceConnection";
 import { findItem } from "../lib/project";
 import { useStore } from "../store";
 import { Icon } from "./Icons";
 import { Modal } from "./Modal";
+import { NetworkDeviceDialog } from "./NetworkDeviceDialog";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -179,31 +181,64 @@ function UploadBar({ p }: { p: UploadProgress | null }) {
   );
 }
 
+const COMPARE_DISPLAY_FILES_KEY = "device.compareFiles";
+
 export function DeviceDialog({ onClose }: { onClose: () => void }) {
+  const [network, setNetwork] = useState(false);
+  return network ? <NetworkDeviceDialog onClose={onClose} onSerial={() => setNetwork(false)} />
+    : <SerialDeviceDialog onClose={onClose} onNetwork={() => setNetwork(true)} />;
+}
+
+function SerialDeviceDialog({ onClose, onNetwork }: { onClose: () => void; onNetwork: () => void }) {
   const { t } = useTranslation();
   const api = useStore((s) => s.api)!;
   const baudDefault = useStore((s) => s.project?.display.baud ?? 115200);
   const [ports, setPorts] = useState<{ port: string; description: string }[] | null>(null);
-  const [port, setPort] = useState("");
+  const [preferred, setPreferred] = useState("");
   const [baud, setBaud] = useState(baudDefault);
   const [info, setInfo] = useState<Record<string, unknown> | null>(null);
   const [busy, setBusy] = useState<null | "test" | "upload">(null);
   const [err, setErr] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const [result, setResult] = useState<{ uploaded: string[]; note?: string } | null>(null);
+  const [compareFiles, setCompareFiles] = useState(false);
+  const [includeFonts, setIncludeFonts] = useState(true);
+  const [result, setResult] = useState<{ uploaded: string[]; skipped?: string[]; note?: string } | null>(null);
   const [progress, setProgress] = useState<UploadProgress | null>(null);
 
+  const port = preferredPort(preferred, ports);
   const refresh = () => {
     setPorts(null);
     api.tool<{ port: string; description: string }[]>("list_serial_ports")
-      .then((p) => { setPorts(p); setPort((cur) => cur || p[0]?.port || ""); })
+      .then(setPorts)
       .catch((e) => { setPorts([]); setErr(errText(e)); });
   };
-  useEffect(refresh, []);
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      bridge.settingsGet(DEVICE_CONNECTION_KEY).catch(() => null),
+      bridge.settingsGet(COMPARE_DISPLAY_FILES_KEY).catch(() => false),
+    ]).then(([value, compare]) => {
+      if (!active) return;
+      const saved = deviceConnection(value);
+      if (saved.port) setPreferred(saved.port);
+      if (saved.baud) setBaud(saved.baud);
+      setCompareFiles(compare === true);
+      refresh();
+    });
+    return () => { active = false; };
+  }, []);
+
+  const remember = (port: string, baud: number) => {
+    if (port) setPreferred(port);
+    void bridge.settingsSet(DEVICE_CONNECTION_KEY, { port, baud }).catch(() => undefined);
+  };
 
   const test = async () => {
     setBusy("test"); setErr(null); setInfo(null);
-    try { setInfo(await api.tool("device_info", { port, baud })); } catch (e) { setErr(errText(e)); }
+    try {
+      setInfo(await api.tool("device_info", { port, baud }));
+      remember(port, baud);
+    } catch (e) { setErr(errText(e)); }
     setBusy(null);
   };
   const upload = async () => {
@@ -214,7 +249,8 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
     }, 500);
     try {
       await useStore.getState().flushSave();
-      setResult(await api.tool("device_upload", { port, baud, confirm: true }));
+      setResult(await api.tool("device_upload", { port, baud, confirm: true, compare_files: compareFiles, include_fonts: includeFonts }));
+      remember(port, baud);
       setConfirm(false);
     } catch (e) { setErr(errText(e)); }
     clearInterval(timer);
@@ -226,21 +262,33 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
     <Modal title={t("device.title")} onClose={() => !busy && onClose()} width={600}
       footer={<button className="btn" onClick={onClose} disabled={!!busy}>{t("common.close")}</button>}>
       <div className="form-col">
+        <div className="seg">
+          <button className="on">USB / UART</button>
+          <button disabled={!!busy} onClick={onNetwork}>Wi-Fi ESP32</button>
+        </div>
         <div className="field">
           <span>{t("device.port")}</span>
           <div className="row gap">
-            <select className="grow" value={port} onChange={(e) => setPort(e.target.value)} disabled={!ports?.length}>
+            <select className="grow" value={port} disabled={!ports?.length || !!busy} onChange={(e) => {
+              const next = e.target.value;
+              remember(next, baud);
+            }}>
               {ports === null && <option>{t("common.loading")}</option>}
               {ports?.length === 0 && <option value="">{t("device.noPorts")}</option>}
+              {!!ports?.length && !port && <option value="" disabled>{t("device.selectPort")}</option>}
               {ports?.map((p) => <option key={p.port} value={p.port}>{p.port} — {p.description}</option>)}
             </select>
-            <button className="icon-btn" title={t("device.refresh")} onClick={refresh}><Icon name="refresh" /></button>
+            <button className="icon-btn" title={t("device.refresh")} disabled={ports === null || !!busy} onClick={refresh}><Icon name="refresh" /></button>
           </div>
         </div>
         <label className="field">
           <span>{t("device.baud")}</span>
-          <select value={baud} onChange={(e) => setBaud(Number(e.target.value))}>
-            {[9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600].map((b) => <option key={b} value={b}>{b}</option>)}
+          <select value={baud} disabled={ports === null || !!busy} onChange={(e) => {
+            const next = Number(e.target.value);
+            setBaud(next);
+            remember(preferred || port, next);
+          }}>
+            {(DEVICE_BAUD_RATES.includes(baud) ? DEVICE_BAUD_RATES : [...DEVICE_BAUD_RATES, baud]).map((b) => <option key={b} value={b}>{b}</option>)}
           </select>
         </label>
         <div className="row gap">
@@ -255,6 +303,17 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
         <div className="danger-zone">
           <h4><Icon name="warning" /> {t("device.uploadTitle")}</h4>
           <p>{t("device.uploadWarning")}</p>
+          <label className="check" title={t("device.includeFontsHint")}>
+            <input type="checkbox" checked={includeFonts} disabled={ports === null || !!busy}
+              onChange={e => setIncludeFonts(e.target.checked)} /> {t("device.includeFonts")}
+          </label>
+          <label className="check" title={t("device.compareFilesHint")}>
+            <input type="checkbox" checked={compareFiles} disabled={ports === null || !!busy} onChange={(e) => {
+              const next = e.target.checked;
+              setCompareFiles(next);
+              void bridge.settingsSet(COMPARE_DISPLAY_FILES_KEY, next).catch(() => undefined);
+            }} /> {t("device.compareFiles")}
+          </label>
           <label className="check">
             <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> {t("device.confirm")}
           </label>
@@ -268,6 +327,7 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
           <div className="alert ok">
             <div><Icon name="check" /> {t("device.uploaded")}</div>
             <ul className="mono small">{result.uploaded.map((l) => <li key={l}>{l}</li>)}</ul>
+            {!!result.skipped?.length && <div className="muted small">{t("device.skipped", { files: result.skipped.join(", ") })}</div>}
             {result.note && <div className="muted small">{result.note}</div>}
           </div>
         )}

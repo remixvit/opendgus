@@ -9,9 +9,13 @@ widgets bound to variables that a microcontroller (MCU) reads and writes over UA
    For fixed-point values set `decimals` (215 with decimals=1 shows 21.5).
 3. Lay out static content with `add_element`: cards (rect), labels (text), icons, dividers (line).
 4. Add interactive or dynamic parts with `add_control`: button, toggle, number, slider, progress, indicator.
-5. **Always check your work with `render_page`** (scale 0.5) and fix overlaps, clipping and alignment. Then run
-   `validate` until there are no errors or warnings.
-6. Only upload to hardware (`device_upload`) when the user explicitly asks; it overwrites the display.
+5. **DWIN starts on page 0** after power-on or reset, regardless of the page selected in the editor. Design the
+   home screen on page 0. If it is missing, create it or use `duplicate_page(page=..., new_id=0)` on the intended
+   home screen, then check navigation buttons and references. Do not leave page 0 empty.
+6. **Always check your work with `render_page`** (scale 0.5), starting with page 0, and fix overlaps, clipping
+   and alignment. Then run `validate` until there are no errors or warnings.
+7. Only upload to hardware (`device_upload`) when the user explicitly asks; it overwrites the display and
+   refuses projects without page 0 before touching the display.
 
 ## Layout rules
 - Coordinates are pixels, origin top-left. The screen size is in `display.width`/`display.height`.
@@ -23,7 +27,9 @@ widgets bound to variables that a microcontroller (MCU) reads and writes over UA
 - Prefer theme tokens (`primary`, `surface`, `text`, `muted`, `accent`, `success`, `danger`) over hex colours, so a
   theme change restyles everything.
 - `number` widgets: the box height is the digit height. Leave enough width for int_digits (+ decimals) digits plus
-  the unit; `validate` warns when it is too narrow.
+  the unit; `validate` warns when it is too narrow. Use `unit_size`, `unit_inset` (from the right edge), and `unit_y`
+  (from the top, in pixels) to align units without moving the digits. Keep each number box inside its card;
+  a containing rounded card can constrain the unit automatically. Check the longest number, not only its initial value.
 - Toggles look best as tiles (around 300x200) with an icon, label and sublabel. Use `search_icons` for icon names.
 - Navigation: put tab buttons in the header with `action: {"type": "page", "page": N}`. On the active tab use
   `style: "filled"` and no action.
@@ -46,7 +52,7 @@ when I press a button"), do both halves:
    react to is a variable on a touch control (toggle, button with a set/step action, slider); every value the board
    shows is a variable on a number/progress/indicator/needle.
 2. `generate_controller_project(board=..., code={...})` with the board id from `list_controller_boards` (nano, uno,
-   mega, pico, pico2, pico2w, esp32: Arduino C++; mp_pico, mp_pico2w, mp_esp32: MicroPython; rpi, pc: Python).
+   mega, pico, pico2, pico2w, esp32, esp32c3_super_mini, esp32s3_zero: Arduino C++; mp_pico, mp_pico2w, mp_esp32: MicroPython; rpi, pc: Python).
    Pick MicroPython only when the user says so; "Pico" alone means Arduino C++ for the Pico.
    `code` fills USER CODE regions: `globals`, `setup`, `loop`, and one region per touch variable named after its
    constant (`VP_RELAY`) whose code runs when the display sends a new `value`. In C++ use `dgus.write(VP_X, v)`,
@@ -60,3 +66,31 @@ when I press a button"), do both halves:
 Arduino Nano/Uno use SoftwareSerial on D10/D11, reliable only up to 38400 baud: set the display baud with
 `set_display(baud=38400)` first. Home Assistant / MQTT: `generate_controller_project(..., mqtt=True)` on a network
 board (pico2w, esp32, mp_pico2w, mp_esp32, rpi, pc).
+
+### Wi-Fi ESP display bridge
+
+Use generate_esp_bridge_project, then read_controller_file(board=..., path="wifi/BRIDGE_API.md").
+Edit wifi/src/controller.cpp, regenerate after building or changing HMI VP addresses, and
+call compile_esp_bridge_project. BridgeWifi provides asynchronous scan/join and AP/status.
+BridgePanel and the bundled DGUS driver provide RTC sync, touch, Unicode labels and screensaver.
+Use analog_clock with an authored page via set_screensaver(page=...), and ascii_keypad with
+masked input handled by the ESP. The built-in agent works on the open project only: ask the
+user to open a new blank project in the editor rather than overwriting an unrelated project.
+
+
+### Review an analog clock before presenting the result
+The clock widget generates the dial and hands: use get_widget_schema("analog_clock") and
+update_item(id, changes={"props": {...}}) for tick density, rim, hand weight, second-hand
+visibility and colors. Match the page background and make the hands legible. Preview with
+render_page(page=..., clock_time="10:08:30"), then a different time to check the moving
+hands. Plain render_page only shows the static dial. Remove placeholder zeros using an
+empty text initial value or a meaningful state tied to firmware. If your model cannot
+receive images, describe what the preview tool confirms and ask the user to judge the
+render rather than claiming you saw it. A preview never proves the display hardware.
+
+### Updating the ESP itself from the built-in chat
+You can prepare and compile its firmware. To perform an update, the user must send
+the whole local command themselves: /esp-usb esp32s3_zero COM5 (USB, supported bridge
+partition layout already on the ESP) or /esp-ota esp32s3_zero 192.168.50.20 (paired LAN address).
+Replace the example address or port with the actual one. The chat application processes these
+commands locally, not as model tool calls. Neither command writes the DWIN display.

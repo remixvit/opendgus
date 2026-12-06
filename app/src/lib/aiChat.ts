@@ -10,6 +10,7 @@ export type AiEvent =
   | { type: "notice"; message: string }
   | { type: "error"; message: string }
   | { type: "done"; stop_reason?: string | null }
+  | { type: "model_wait" | "model_ready" }
   | { type: "reset" };
 
 export type ChatItem =
@@ -25,9 +26,10 @@ export interface ChatState {
   items: ChatItem[];
   running: boolean;
   seq: number;
+  waitingForModel: boolean;
 }
 
-export const emptyChat = (): ChatState => ({ items: [], running: false, seq: 0 });
+export const emptyChat = (): ChatState => ({ items: [], running: false, seq: 0, waitingForModel: false });
 
 /** Stop reasons that end a turn normally (anything else is reported as a notice). */
 const NORMAL_STOPS = new Set(["end_turn", "stop", "stop_sequence", "tool_use", "error", "refusal", "max_tokens", "tool_rounds", "cancelled", "busy", ""]);
@@ -52,6 +54,10 @@ function appendDelta(s: ChatState, kind: "assistant" | "thinking", delta: string
 
 export function applyEvent(s: ChatState, ev: AiEvent): ChatState {
   switch (ev.type) {
+    case "model_wait":
+      return { ...s, waitingForModel: true };
+    case "model_ready":
+      return { ...s, waitingForModel: false };
     case "text":
       return appendDelta(s, "assistant", ev.delta ?? "");
     case "thinking":
@@ -78,7 +84,7 @@ export function applyEvent(s: ChatState, ev: AiEvent): ChatState {
       return push(s, { kind: "error", text: ev.message });
     case "done": {
       const items = s.items.map((it) => (it.kind === "tool" && it.status === "running" ? { ...it, status: "error" as const } : it));
-      const next = { ...s, items, running: false };
+      const next = { ...s, items, running: false, waitingForModel: false };
       const reason = ev.stop_reason ?? "";
       return NORMAL_STOPS.has(reason) ? next : push(next, { kind: "notice", text: `stop: ${reason}` });
     }
@@ -97,7 +103,7 @@ export function addUserMessage(s: ChatState, text: string): ChatState {
 export function stopTurn(s: ChatState, notice: string): ChatState {
   if (!s.running) return s;
   const items = s.items.map((it) => (it.kind === "tool" && it.status === "running" ? { ...it, status: "error" as const } : it));
-  return push({ ...s, items, running: false }, { kind: "notice", text: notice });
+  return push({ ...s, items, running: false, waitingForModel: false }, { kind: "notice", text: notice });
 }
 
 /** Parse one WebSocket message; returns null for anything that is not an event of `session`. */
