@@ -43,6 +43,25 @@ CATALOG = {
                    "danger":"#962944","warning":"#804600","success":"#1E653F"},
         "radius": 14,
     },
+    "field-contrast": {
+        "title": "Field contrast", "source": None,
+        "keywords": "pump well field alarm outdoor high contrast water tank насос скваж вод уров авар улич контраст",
+        "summary": "High-contrast instrumentation with sharp edges and visible alarms.",
+        "rules": ["Make status readable at a glance.", "Keep alarm styling distinct from controls."],
+        "colors": {"background":"#10161B","surface":"#232C34","surface2":"#374451","text":"#F7FAFC",
+                   "muted":"#C5D2DC","primary":"#82D7CA","primary_dark":"#306F6A","on_primary":"#102322"},
+        "radius": 3,
+    },
+    "process-blue": {
+        "title": "Process blue", "source": None,
+        "keywords": "pump well flow sensors process schematic overview water hvac насос скваж расход давлен датчик вода обзор процесс схема",
+        "summary": "Cool blue surfaces and clear grouping for measurements and control.",
+        "rules": ["Group measurements by subsystem.", "Keep status text near the relevant equipment."],
+        "colors": {"background":"#E9F1F4","surface":"#FCFEFF","surface2":"#D4E6EC","text":"#152C36",
+                   "muted":"#415D68","primary":"#006479","primary_dark":"#004758","on_primary":"#FFFFFF",
+                   "danger":"#9A2525","warning":"#824700","success":"#20643A"},
+        "radius": 12,
+    },
 }
 STATE = "design_reference.json"
 
@@ -51,18 +70,19 @@ def reference(ref: str) -> dict:
     item = CATALOG[ref]
     return {"id": ref, "title": item["title"], "summary": item["summary"], "rules": list(item["rules"]),
             "colors": dict(item["colors"]), "radius": item["radius"],
-            "source": SOURCE + item["source"] + "/DESIGN.md"}
+            "source": SOURCE + item["source"] + "/DESIGN.md" if item["source"] else None}
 
 
-def search(query: str, limit: int = 3) -> list[dict]:
+def search(query: str, limit: int = 4) -> list[dict]:
     terms = set(re.findall(r"[^\W\d_]{3,}", query.casefold()[:500].replace("ё", "е")))
     ranked = []
     for ref, item in CATALOG.items():
-        words = (item["keywords"] + " " + ref.replace("-", " ") + " " + item["source"]).split()
+        words = (item["keywords"] + " " + ref.replace("-", " ") + " " + (item["source"] or "")).split()
         score = sum(any(t == word or (len(word) >= 4 and t.startswith(word)) for word in words) for t in terms)
-        if score or not query.strip():
-            ranked.append((-score, ref))
-    return [reference(ref) for _, ref in sorted(ranked, key=lambda match: match[0])[:max(1, min(3, limit))]]
+        ranked.append((score, ref))
+    # Complete the shortlist even when a terse brief has few or no keyword hits.
+    ranked.sort(key=lambda match: -match[0])
+    return [reference(ref) for _, ref in ranked[:max(1, min(4, limit))]]
 
 
 def selected(folder: Path) -> dict | None:

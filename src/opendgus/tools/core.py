@@ -76,9 +76,9 @@ def _png(img, scale: float = 1.0) -> bytes:
 
 # ======================================================================= catalog
 
-def search_design_references(query: str = "", limit: int = 3) -> list[dict]:
-    """Find up to three offline HMI style references for a plain-language English or Russian brief.
-    Call for new visual designs or restyling; brand names are optional. Empty query lists options."""
+def search_design_references(query: str = "", limit: int = 4) -> list[dict]:
+    """Find up to four offline HMI style references for a plain-language English or Russian brief.
+    Call for new visual designs or restyling; brand names are optional. Ranks matches first, then fills the shortlist with alternatives."""
     return DR.search(query, limit)
 
 
@@ -95,13 +95,13 @@ def remember_design_reference(reference_id: str) -> dict:
 
 
 def preview_design_references(reference_ids: list[str], page: int = 0) -> ToolImage:
-    """Show up to three palettes on the current page in a single PNG; no edits are saved.
+    """Show up to four palettes on the current page in a single PNG; no edits are saved.
     Previews use existing theme tokens only: absolute colours/images and layout are unchanged.
     Use when asked to show different options; use the emulator for live widget values."""
     from PIL import Image, ImageDraw
 
-    if not 1 <= len(reference_ids) <= 3 or len(set(reference_ids)) != len(reference_ids):
-        raise ToolError("Choose one to three distinct catalogue IDs.")
+    if not 1 <= len(reference_ids) <= 4 or len(set(reference_ids)) != len(reference_ids):
+        raise ToolError("Choose one to four distinct catalogue IDs.")
     with SESSION.lock:
         folder = SESSION.require()
         project = SESSION.load()
@@ -125,6 +125,31 @@ def preview_design_references(reference_ids: list[str], page: int = 0) -> ToolIm
             draw.text((x + 5, 5), ref["title"], fill="white")
             board.paste(rendered.pages[page].resize((w, h)), (x, 22))
         return ToolImage(_png(board), "Palette preview (no edits): " + ", ".join(ref["title"] for ref in refs))
+
+
+def preview_design_concepts(reference_ids: list[str], title: str, status_label: str,
+                            metric_labels: list[str], action_labels: list[str]) -> ToolImage:
+    """Show four numbered, differently arranged HMI mockups in a PNG (no edits).
+    Use four ranked reference IDs from search_design_references. Supply a concise screen title,
+    one status caption, up to four measurements (labels and known units only), and up to four
+    action labels in the user's language. These mockups have no live data, active controls,
+    or hardware bindings. If no project is open, preview at 480x480."""
+    from ..render.design_concepts import render_concepts
+
+    if len(reference_ids) != 4 or len(set(reference_ids)) != 4:
+        raise ToolError("Choose exactly four distinct catalogue IDs.")
+    if len(metric_labels) > 4 or len(action_labels) > 4:
+        raise ToolError("Choose at most four metric labels and four action labels.")
+    labels = [title, status_label, *metric_labels, *action_labels]
+    if any(not label.strip() or len(label) > 48 or not label.isprintable() for label in labels):
+        raise ToolError("Use short single-line labels (1–48 characters).")
+    refs = [DR.reference(ref) for ref in reference_ids]
+    with SESSION.lock:
+        project = SESSION.load() if SESSION.folder is not None else None
+        size = (project.display.width, project.display.height) if project else (480, 480)
+    img = render_concepts(size, refs, title, status_label, metric_labels, action_labels)
+    return ToolImage(_png(img), "Design concepts (static preview): " +
+                     "; ".join(f"{i}. {ref['title']}" for i, ref in enumerate(refs, 1)))
 
 
 def list_display_profiles(query: str = "") -> list[dict]:
@@ -1304,7 +1329,7 @@ def device_write_variable(port: str, name: str, value: int, baud: int = 115200) 
         d.port.close()
 
 
-TOOLS = [search_design_references, preview_design_references, remember_design_reference,
+TOOLS = [search_design_references, preview_design_concepts, preview_design_references, remember_design_reference,
          list_display_profiles, decode_display_part_number, list_widgets, get_widget_schema, list_dgus_controls,
          search_icons, list_templates, create_project, open_project, import_legacy_project, get_project, set_display, set_theme,
          set_screensaver,
@@ -1318,7 +1343,7 @@ TOOLS = [search_design_references, preview_design_references, remember_design_re
          compile_esp_bridge_project, controller_toolchain, flash_controller,
          create_controller_sample, esp_network_info, esp_set_display_page, esp_read_display_rtc, esp_display_font_status, esp_upload_display, esp_ota_update]
 
-READ_ONLY = {"search_design_references", "preview_design_references", "list_display_profiles", "decode_display_part_number", "list_widgets", "get_widget_schema",
+READ_ONLY = {"search_design_references", "preview_design_concepts", "preview_design_references", "list_display_profiles", "decode_display_part_number", "list_widgets", "get_widget_schema",
              "list_dgus_controls", "search_icons", "list_templates", "list_presets", "get_project", "render_page", "validate",
              "list_serial_ports", "device_info", "device_read_variable", "emulator_state",
              "list_controller_boards", "list_controller_samples", "read_controller_file", "controller_toolchain", "esp_network_info",

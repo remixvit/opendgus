@@ -278,3 +278,31 @@ def test_ws_visual_catalogue_returns_real_preview_and_remembers_selection(tmp_pa
         "search_design_references", "preview_design_references", "remember_design_reference"]
     assert any(ev.get("png_b64", "").startswith("iVBOR") for ev in events)
     assert T.get_project()["design_reference"]["id"] == "industrial-dark"
+
+
+def test_ws_four_concept_previews_for_pump_without_project_edits(tmp_path, monkeypatch):
+    _project(tmp_path)
+    file = T.SESSION.require() / "project.json"
+    before = file.read_bytes()
+    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+    FakeOpenAI.seen = []
+    FakeOpenAI.script = [
+        [_chunk(tool=(0, "s", "search_design_references", '{"query":"насос скважины"}')),
+         _chunk(finish="tool_calls")],
+        [_chunk(tool=(0, "p", "preview_design_concepts",
+                      '{"reference_ids":["field-contrast","process-blue","industrial-dark","quiet-light"],'
+                      '"title":"Насос скважины","status_label":"Состояние насоса","metric_labels":[],'
+                      '"action_labels":["Пуск","Стоп"]}')), _chunk(finish="tool_calls")],
+        [_chunk("Выбери вариант от 1 до 4."), _chunk(finish="stop")],
+    ]
+    c = TestClient(create_app("t"))
+    with c.websocket_connect("/ws/ai?token=t") as ws:
+        ws.send_json({"type":"chat", "session":"concepts", "text":"Сделай интерфейс для управления насосом скважины",
+                      "provider":"openai", "api_key":"fake"})
+        events = []
+        while not events or events[-1]["type"] != "done":
+            events.append(ws.receive_json())
+    images = [e for e in events if e["type"] == "image"]
+    assert len(images) == 1 and all(f"{i}. " in images[0]["caption"] for i in range(1, 5))
+    assert file.read_bytes() == before
+    assert T.get_project()["design_reference"] is None
