@@ -37,6 +37,20 @@ def _chunk(content=None, tool=None, finish=None):
     return NS(choices=[NS(delta=NS(content=content, tool_calls=tcs), finish_reason=finish)])
 
 
+class FakeStream:
+    def __init__(self, chunks):
+        self.chunks = iter(chunks)
+
+    def __iter__(self):
+        return self.chunks
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
 class FakeOpenAI:
     script = []          # list of turns; each turn is a list of chunks
     seen = []
@@ -46,7 +60,7 @@ class FakeOpenAI:
 
     def _create(self, model, messages, tools, stream):
         FakeOpenAI.seen.append([dict(m) if isinstance(m, dict) else m for m in messages])
-        return iter(FakeOpenAI.script.pop(0))
+        return FakeStream(FakeOpenAI.script.pop(0))
 
 
 def test_openai_provider_runs_tools(tmp_path, monkeypatch):
@@ -207,7 +221,10 @@ def test_stop_cancels_a_running_turn(tmp_path, monkeypatch):
     c = TestClient(create_app("t"), headers={"X-OpenDGUS-Token": "t"})
     with c.websocket_connect("/ws/ai?token=t") as ws:
         ws.send_json({"type": "chat", "session": "s", "text": "go", "provider": "openai", "api_key": "k"})
-        assert ws.receive_json()["type"] == "text"
+        event = ws.receive_json()
+        while event["type"] == "model_wait":
+            event = ws.receive_json()
+        assert event["type"] == "text"
         ws.send_json({"type": "stop", "session": "s"})
         time.sleep(0.2)
         gate.set()
@@ -236,3 +253,28 @@ def test_model_list_parse_prices():
 def test_openrouter_is_a_provider():
     from opendgus.ai import PROVIDERS
     assert any(p["id"] == "openrouter" and p["needs_key"] for p in PROVIDERS)
+
+def test_ws_visual_catalogue_returns_real_preview_and_remembers_selection(tmp_path, monkeypatch):
+    _project(tmp_path)
+    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+    FakeOpenAI.seen = []
+    FakeOpenAI.script = [
+        [_chunk(tool=(0, "s", "search_design_references", '{"query":"dark industrial"}')), _chunk(finish="tool_calls")],
+        [_chunk(tool=(0, "p", "preview_design_references",
+                      '{"reference_ids":["industrial-dark","quiet-light"],"page":0}')), _chunk(finish="tool_calls")],
+        [_chunk(tool=(0, "r", "remember_design_reference",
+                      '{"reference_id":"industrial-dark"}')), _chunk(finish="tool_calls")],
+        [_chunk("Style saved."), _chunk(finish="stop")],
+    ]
+    c = TestClient(create_app("t"))
+    with c.websocket_connect("/ws/ai?token=t") as ws:
+        ws.send_json({"type":"chat", "session":"catalogue", "text":"Show two palettes and save the dark one",
+                      "provider":"openai", "api_key":"fake"})
+        events = []
+        while not events or events[-1]["type"] != "done":
+            events.append(ws.receive_json())
+    assert events[-1]["stop_reason"] == "stop", events
+    assert [ev["name"] for ev in events if ev["type"] == "tool_call"] == [
+        "search_design_references", "preview_design_references", "remember_design_reference"]
+    assert any(ev.get("png_b64", "").startswith("iVBOR") for ev in events)
+    assert T.get_project()["design_reference"]["id"] == "industrial-dark"

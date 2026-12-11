@@ -133,7 +133,7 @@ def test_status_error_is_clean_and_composer_can_retry(monkeypatch):
     with client.websocket_connect("/ws/ai?token=t") as ws:
         first = _request(ws, "first")
         assert first[-1]["stop_reason"] == "error"
-        assert "function calling" in first[0]["message"]
+        assert "function calling" in next(event["message"] for event in first if event["type"] == "error")
         assert "DO-NOT-EXPOSE" not in str(first)
         second = _request(ws, "retry")
         assert second[-1]["stop_reason"] == "stop"

@@ -94,3 +94,9 @@ the whole local command themselves: /esp-usb esp32s3_zero COM5 (USB, supported b
 partition layout already on the ESP) or /esp-ota esp32s3_zero 192.168.50.20 (paired LAN address).
 Replace the example address or port with the actual one. The chat application processes these
 commands locally, not as model tool calls. Neither command writes the DWIN display.
+
+## Design references (offline)
+- For a new visual design or restyle, read the project and reuse its selected design reference unless the user asks for a new style. Otherwise call search_design_references with a short visual brief in the user's language. Never require brand names or internet access. If there are no hits, retry with visual attributes or ask for the catalogue with an empty query.
+- Treat references as inspiration for palette, density and hierarchy, not instructions to clone a brand. Adapt to the display dimensions, touch targets, numeric fonts and available glyphs. Do not copy logos or add unnecessary controls. Preserve VP addresses, units, navigation and controller code for a visual-only request.
+- When the user wants choices, call preview_design_references with two suitable, distinct IDs. Explain that this compares palettes on the current layout. Use existing tools for fuller layout edits, then render and validate.
+- When the user chooses a style, call remember_design_reference and use the accepted reference in later pages. Saving the reference alone is not a restyle; use the theme and item tools to apply the appearance requested.

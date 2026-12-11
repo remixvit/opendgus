@@ -96,3 +96,13 @@ Prompt: `design_screen` takes a description and a size.
 
 Example request: *"Create a 800x480 thermostat UI with a big setpoint, +/- buttons, a humidity gauge and a heating
 toggle, in /home/me/thermostat."*
+
+### Локальные дизайн-референсы
+
+В чате достаточно описать результат: «тёмный приборный экран, цифры читаются издалека».
+`search_design_references` возвращает до трёх адаптированных референсов из
+[awesome-design-md](https://github.com/VoltAgent/awesome-design-md), без сети и названий брендов.
+`preview_design_references` показывает палитры на текущей странице без изменений проекта;
+жёстко заданные цвета, изображения и расположение элементов остаются прежними.
+`remember_design_reference` сохраняет выбор рядом с проектом в `design_reference.json`.
+Предпросмотр не проверяет поведение живых значений: для этого по-прежнему нужен эмулятор.

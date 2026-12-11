@@ -29,6 +29,7 @@ Start with open_project or create_project (pick a display profile or width/heigh
 Create variables first, then add elements (static art) and controls (widgets bound to variables).
 DWIN starts on page 0 after reset. Put the intended home screen on page 0; verify it before calling a design done.
 Do not confuse the page selected in the editor with the page displayed after power-on.
+For new designs or restyles, use search_design_references; preview and remember styles via the catalogue tools.
 ALWAYS check your work with render_page and validate. Read the resource opendgus://guide for layout rules.
 Never call device_upload or esp_upload_display unless the user explicitly asked to write to the physical display.
 For a paired ESP bridge, use esp_network_info with the owner-supplied private IPv4 address; never scan.

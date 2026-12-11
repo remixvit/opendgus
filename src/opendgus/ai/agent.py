@@ -117,7 +117,11 @@ def system_prompt() -> str:
 
 def project_context() -> str:
     try:
-        return "Current project:\n" + json.dumps(T.get_project(), separators=(",", ":"))[:20000]
+        project = T.get_project()
+        # Keep the selected style visible even in a project whose page data is truncated.
+        style = project.pop("design_reference", None)
+        return ("Selected design reference: " + json.dumps(style, ensure_ascii=False) +
+                "\nCurrent project:\n" + json.dumps(project, separators=(",", ":"))[:20000])
     except T.ToolError as e:
         return f"(no project open: {e})"
 

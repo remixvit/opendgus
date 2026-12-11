@@ -15,6 +15,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import TypeAdapter
 
+from .. import design_references as DR
 from .. import widgets as W
 from ..compiler import BOOT_PAGE, MISSING_BOOT_PAGE, compile_project
 from ..device import font_upload
@@ -74,6 +75,57 @@ def _png(img, scale: float = 1.0) -> bytes:
 
 
 # ======================================================================= catalog
+
+def search_design_references(query: str = "", limit: int = 3) -> list[dict]:
+    """Find up to three offline HMI style references for a plain-language English or Russian brief.
+    Call for new visual designs or restyling; brand names are optional. Empty query lists options."""
+    return DR.search(query, limit)
+
+
+def remember_design_reference(reference_id: str) -> dict:
+    """Remember a catalogue style for this project when the user chooses or approves it.
+    Does not change the theme, widgets, files for the display, or firmware."""
+    with SESSION.lock:
+        folder = SESSION.require()
+        SESSION.load()  # require an actual project before writing metadata
+        try:
+            return DR.remember(folder, reference_id)
+        except OSError as exc:
+            raise ToolError(f"Could not save the selected design reference: {exc.strerror}") from None
+
+
+def preview_design_references(reference_ids: list[str], page: int = 0) -> ToolImage:
+    """Show up to three palettes on the current page in a single PNG; no edits are saved.
+    Previews use existing theme tokens only: absolute colours/images and layout are unchanged.
+    Use when asked to show different options; use the emulator for live widget values."""
+    from PIL import Image, ImageDraw
+
+    if not 1 <= len(reference_ids) <= 3 or len(set(reference_ids)) != len(reference_ids):
+        raise ToolError("Choose one to three distinct catalogue IDs.")
+    with SESSION.lock:
+        folder = SESSION.require()
+        project = SESSION.load()
+        project.page(page)
+        refs = [DR.reference(ref) for ref in reference_ids]
+        w, h = project.display.width, project.display.height
+        scale = min(1.0, 480 / max(w, h))
+        w, h = max(1, round(w * scale)), max(1, round(h * scale))
+        board = Image.new("RGB", (max(w, 145) * len(refs), h + 22), "#10131A")
+        draw = ImageDraw.Draw(board)
+        for i, ref in enumerate(refs):
+            p = project.model_copy(deep=True)
+            data = p.theme.model_dump()
+            data["colors"].update(ref["colors"])
+            data["radius"] = ref["radius"]
+            p.theme = Theme.model_validate(data)
+            rendered = compile_project(p, folder, write=False)
+            if page not in rendered.pages:
+                raise ToolError(f"Page {page} did not render; run validate first.")
+            x = i * max(w, 145)
+            draw.text((x + 5, 5), ref["title"], fill="white")
+            board.paste(rendered.pages[page].resize((w, h)), (x, 22))
+        return ToolImage(_png(board), "Palette preview (no edits): " + ", ".join(ref["title"] for ref in refs))
+
 
 def list_display_profiles(query: str = "") -> list[dict]:
     """List known DWIN T5L display models (resolution, size, touch, flash, CPU). Filter with a substring query
@@ -174,6 +226,7 @@ def get_project(page: Optional[int] = None) -> dict:
     p = SESSION.load()
     d = p.model_dump(mode="json", exclude_defaults=True)
     full = p.model_dump(mode="json")
+    d["design_reference"] = DR.selected(SESSION.require())
     for key in ("name", "display", "theme", "variables", "pages", "screensaver", "controller"):  # always
         d.setdefault(key, full[key])
     if page is not None:
@@ -1251,7 +1304,8 @@ def device_write_variable(port: str, name: str, value: int, baud: int = 115200) 
         d.port.close()
 
 
-TOOLS = [list_display_profiles, decode_display_part_number, list_widgets, get_widget_schema, list_dgus_controls,
+TOOLS = [search_design_references, preview_design_references, remember_design_reference,
+         list_display_profiles, decode_display_part_number, list_widgets, get_widget_schema, list_dgus_controls,
          search_icons, list_templates, create_project, open_project, import_legacy_project, get_project, set_display, set_theme,
          set_screensaver,
          add_variable, update_variable, delete_variable, add_page, update_page, delete_page, duplicate_page,
@@ -1264,7 +1318,7 @@ TOOLS = [list_display_profiles, decode_display_part_number, list_widgets, get_wi
          compile_esp_bridge_project, controller_toolchain, flash_controller,
          create_controller_sample, esp_network_info, esp_set_display_page, esp_read_display_rtc, esp_display_font_status, esp_upload_display, esp_ota_update]
 
-READ_ONLY = {"list_display_profiles", "decode_display_part_number", "list_widgets", "get_widget_schema",
+READ_ONLY = {"search_design_references", "preview_design_references", "list_display_profiles", "decode_display_part_number", "list_widgets", "get_widget_schema",
              "list_dgus_controls", "search_icons", "list_templates", "list_presets", "get_project", "render_page", "validate",
              "list_serial_ports", "device_info", "device_read_variable", "emulator_state",
              "list_controller_boards", "list_controller_samples", "read_controller_file", "controller_toolchain", "esp_network_info",
